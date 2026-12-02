@@ -1,3 +1,5 @@
+[![CI](https://github.com/JamesMarcusAnderson/Verum-Bespoke-Singularity/actions/workflows/ci.yml/badge.svg)](https://github.com/JamesMarcusAnderson/Verum-Bespoke-Singularity/actions/workflows/ci.yml)
+
 # Verum-Bespoke-Singularity
 Pure-C GPU LLM inference engine.
 Verum builds one binary, verum-slice, that reads model files (GGUF format) and tokenizer.json. It has the following modes — the usage lines printed by `./verum-slice --help`: --backends, --backend-test, --inspect, --compile, --benchmark, --generate, --cpu, --dequant, --sample, --learn, --train-adapter, --train-block, --train-tiny, --autonomous-c, --autotune, --train-text, --evolve, --autonomy, and --prune, plus two --generate variants that load an adapter file (--adapter) or learned memory (--memory). The full usage list is in the Run section below.
