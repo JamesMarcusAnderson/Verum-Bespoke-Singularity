@@ -1081,6 +1081,26 @@ static void test_emit_validate(void) {
                rc_nat == 0 ? "available" : "unavailable (native emitters pending)");
         (void)rc_nat;
     }
+    /* PTX FOR loops: the condition must gate the loop. The emitted
+     * text needs a setp comparison and FOR_END as a branch target —
+     * the original emitter branched back to the body
+     * unconditionally, FOR_END was unreachable, and the loop could
+     * never exit. */
+    {
+        const char *src =
+            "float sum_to(float x) { float s = 0.0;"
+            " for (int i = 0; i < 10; i = i + 1) { s = s + x; }"
+            " return s; }";
+        char out[8192], err[256];
+        int rc = vbs_compile_to_ptx(src, strlen(src), out, sizeof(out),
+                                    err, sizeof(err));
+        bool ok = rc == 0 &&
+                  ptx_validate(out, strlen(out), err, sizeof(err)) == 0 &&
+                  strstr(out, "setp.") != NULL &&
+                  strstr(out, "bra.uni FOR_END_") != NULL;
+        check(ok, "ptx_emit: FOR loop condition gates the loop");
+        if (!ok) printf("      ptx FOR output:\n%s\n", out);
+    }
 }
 
 /* ------------------------------------------------------------------ */
