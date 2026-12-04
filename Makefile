@@ -78,13 +78,13 @@ COMPILER_SRC := src/compiler/lexer.c \
 SRC := $(CORE_SRC) $(BACKEND_SRC) $(ENGINE_SRC) $(LEARN_SRC) $(LOOP_SRC) $(COMPILER_SRC)
 
 ifeq ($(UNAME_S),Darwin)
-    # The Metal section of src/vbs_gpu_vendors.c is enabled by this
+    # The Onyx section of src/vbs_gpu_vendors.c is enabled by this
     # define alone; the frameworks below are what it links against.
-    CFLAGS += -DVBS_ENABLE_METAL=1
+    CFLAGS += -DVBS_ENABLE_ONYX=1
     LDFLAGS += -framework Foundation -framework Metal -framework CoreGraphics -lobjc
 endif
 
-CFLAGS += -DVBS_ENABLE_CUDA=1 -DVBS_ENABLE_HIP=1
+CFLAGS += -DVBS_ENABLE_FLINT=1 -DVBS_ENABLE_SLATE=1
 
 BIN := verum-slice
 CPU_BIN := vbs-cpu

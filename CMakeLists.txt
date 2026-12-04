@@ -79,12 +79,12 @@ target_include_directories(verum-slice PRIVATE include)
 # the reentrant string helpers on glibc; harmless on MSVC/MinGW.
 target_compile_definitions(verum-slice PRIVATE
     _GNU_SOURCE
-    VBS_ENABLE_CUDA=1
-    VBS_ENABLE_HIP=1
+    VBS_ENABLE_FLINT=1
+    VBS_ENABLE_SLATE=1
 )
 
 if(APPLE)
-    target_compile_definitions(verum-slice PRIVATE VBS_ENABLE_METAL=1)
+    target_compile_definitions(verum-slice PRIVATE VBS_ENABLE_ONYX=1)
     target_link_libraries(verum-slice PRIVATE
         "-framework Foundation" "-framework Metal" "-framework CoreGraphics" objc)
 endif()

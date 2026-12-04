@@ -1,8 +1,8 @@
 # Portable: works on any computer
-- No GPU required. CUDA/HIP are runtime-loaded (dlopen / LoadLibrary),
+- No GPU required. Flint/Slate are runtime-loaded (dlopen / LoadLibrary),
   not link-locked. If no GPU is present, backends report available:no
   and the CPU path runs.
-- Metal is only added on Darwin (macOS). Linux/Windows builds skip it.
+- Onyx is only added on Darwin (macOS). Linux/Windows builds skip it.
 - Build: `make` with cc/clang/gcc. That's it.
 - Self-learn: `./verum-slice --learn --prompt X --correct Y`
 - Train: `./verum-slice --train-adapter ...` and `--train-block ...`
@@ -15,7 +15,7 @@
 - Linux x86-64, gcc 13.3 and clang: `make`, `make test` pass.
   Model-free modes verified byte-identical before/after the portability
   work (only benchmark timing numbers vary run to run).
-- macOS: clang via CI (macos-latest). Metal backend only on Darwin.
+- macOS: clang via CI (macos-latest). Onyx backend only on Darwin.
 - Windows x86-64, MinGW-w64: `make mingw` cross-compiles verum-slice.exe
   from Linux and runs under Wine (`--help`, `--backends`, `--dequant`,
   `--sample`, `--autonomous-c`, `--train-tiny`, `--autotune`, `--learn`
@@ -29,7 +29,7 @@
 - All platform differences live in one header, `include/vbs_port.h`
   (monotonic clock, dynamic loading, file mapping, mkdir/stat, string
   helpers, aligned alloc, temp paths). No .c file calls a POSIX-only
-  function directly, except the Darwin-only Metal backend and the
+  function directly, except the Darwin-only Onyx backend and the
   freestanding baremetal/ code (not part of the host build).
 
 ## Windows notes
@@ -71,7 +71,7 @@ runs --autonomous-c, every 3rd cycle runs self_edit.py, writes daemon_state.json
 
 ## Hardware autotune: best performance for any computer
   ./verum-slice --autotune
-Detects cores, RAM, GPU (CUDA/HIP/Metal, else CPU), chooses backend,
+Detects cores, RAM, GPU (Basalt/Flint/Slate/Onyx, else CPU), chooses backend,
 threads=cores, window=RAM/8 clamped 64-1024 MiB, benchmarks the tiny
 transformer block, saves verum-autotune.json with a hardware fingerprint.
 Next run, if fingerprint matches, it reuses the learned config instead
