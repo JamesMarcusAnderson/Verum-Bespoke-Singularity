@@ -27,7 +27,7 @@ static bool g_cpu_ready = false;
 
 /* Pipeline handles (vbs_host_linear_pipeline_t /
  * vbs_host_prim_pipeline_t) and the compile_* wrappers live in
- * vbs_host_math.h, shared with the HIP backend; this file only
+ * vbs_host_math.h, shared with the Slate backend; this file only
  * delegates with its own label. */
 
 static bool cpu_init(void) {

@@ -19,11 +19,11 @@
 #include <sys/sysinfo.h>
 #endif
 
-extern const vbs_backend_ops_t g_vbs_cuda_backend;
-extern const vbs_backend_ops_t g_vbs_hip_backend;
-extern const vbs_backend_ops_t g_vbs_vulkan_backend;
-#if defined(VBS_ENABLE_METAL) && VBS_ENABLE_METAL
-extern const vbs_backend_ops_t g_vbs_metal_backend;
+extern const vbs_backend_ops_t g_vbs_flint_backend;
+extern const vbs_backend_ops_t g_vbs_slate_backend;
+extern const vbs_backend_ops_t g_vbs_basalt_backend;
+#if defined(VBS_ENABLE_ONYX) && VBS_ENABLE_ONYX
+extern const vbs_backend_ops_t g_vbs_onyx_backend;
 #endif
 
 static void detect_cpu(vbs_cpu_profile_t *c) {
@@ -137,7 +137,7 @@ static double benchmark_memcpy_bandwidth(size_t bytes) {
 }
 
 /* Per-backend GPU profile constants. The probe order is
- * Vulkan, CUDA, Metal, HIP. Note the HIP quirk: its block never
+ * Basalt, Flint, Onyx, Slate. Note the Slate quirk: its block never
  * set max_alloc_bytes, so it stays 0 -- preserved here via
  * report_max_alloc. */
 typedef struct {
@@ -151,12 +151,12 @@ typedef struct {
 } gpu_backend_desc_t;
 
 static const gpu_backend_desc_t k_gpu_backends[] = {
-    { &g_vbs_vulkan_backend, VBS_BACKEND_VULKAN, 90, 0, 32, false, true },
-    { &g_vbs_cuda_backend,   VBS_BACKEND_CUDA,   90, 80, 32, true,  true },
-#if defined(VBS_ENABLE_METAL) && VBS_ENABLE_METAL
-    { &g_vbs_metal_backend,  VBS_BACKEND_METAL,  85, 40, 32, false, true },
+    { &g_vbs_basalt_backend, VBS_BACKEND_BASALT, 90, 0, 32, false, true },
+    { &g_vbs_flint_backend,   VBS_BACKEND_FLINT,   90, 80, 32, true,  true },
+#if defined(VBS_ENABLE_ONYX) && VBS_ENABLE_ONYX
+    { &g_vbs_onyx_backend,  VBS_BACKEND_ONYX,  85, 40, 32, false, true },
 #endif
-    { &g_vbs_hip_backend,    VBS_BACKEND_HIP,    85, 60, 64, false, false },
+    { &g_vbs_slate_backend,    VBS_BACKEND_SLATE,    85, 60, 64, false, false },
 };
 
 static void detect_gpus(vbs_system_profile_t *sys) {
@@ -177,7 +177,7 @@ static void detect_gpus(vbs_system_profile_t *sys) {
             double bw = measure_device_bandwidth_gbps(d, desc->ops);
             g->mem_bandwidth_gbps = bw;
             g->pcie_bandwidth_gbps = bw;
-            /* Vulkan 1.0 properties expose no CU count; the shader
+            /* Basalt-path (API 1.0) properties expose no compute-unit count; the shader
              * workgroup size (32) is the scheduling unit. */
             g->sm_count = desc->sm_count;
             g->warp_size = desc->warp_size;

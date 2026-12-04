@@ -2,27 +2,36 @@
  * vbs_gpu_vendors.c
  * Verum-Bespoke-Singularity — vendor GPU driver adapters.
  *
- * One file, three drivers: CUDA, HIP, Metal. Each section loads its
- * driver library at runtime, probes for devices, and exposes one const
- * vbs_backend_ops_t table (g_vbs_cuda_backend, g_vbs_hip_backend,
- * g_vbs_metal_backend). The GPU path lives in vbs_backend_gpu.c and
- * the CPU path in vbs_backend_cpu.c; selection happens in
+ * One file, three drivers, three Verum-native names: Flint, Slate,
+ * Onyx. Each section loads its driver library at runtime, probes for
+ * devices, and exposes one const vbs_backend_ops_t table
+ * (g_vbs_flint_backend, g_vbs_slate_backend, g_vbs_onyx_backend). The
+ * universal GPU path (Basalt) lives in vbs_backend_gpu.c and the CPU
+ * path in vbs_backend_cpu.c; selection happens in
  * vbs_backend_select.c.
  *
- * The Metal section compiles only on Darwin (VBS_ENABLE_METAL). The
- * CUDA and HIP sections are always compiled and fail closed at runtime
- * when their driver library is absent.
+ * The Onyx section compiles only on Darwin (VBS_ENABLE_ONYX). The
+ * Flint and Slate sections are always compiled and fail closed at
+ * runtime when their driver library is absent.
  *
- * Kept external interface names: the driver entry-point names
- * (cuInit, hipInit, MTLCreateSystemDefaultDevice, ...), the loader
- * library filenames (libcuda.so.1, libamdhip64.so, nvcuda.dll,
- * amdhip64.dll), and the driver type names (CUresult, hipError_t,
- * MTLSize) are the drivers' own vocabularies — the code must speak
- * them to reach the drivers. The backend table names
- * (g_vbs_*_backend) and the error accessors (vbs_cuda_last_error,
- * vbs_hip_last_error) are link-visible and used by
- * vbs_backend_select.c and vbs_backend.h; they stay per James's
- * decision (sweep items 9-10).
+ * Naming (James's decision, 2026-12-04): every identifier in this
+ * file is Verum's own — the backend tables, the error accessors
+ * (vbs_flint_last_error, vbs_slate_last_error), and even the local
+ * typedefs for the driver ABIs (flint_result_t, slate_error_t,
+ * onyx_size_t) are plain C declarations whose names are ours to
+ * choose. The ONLY external names left are the data the machine
+ * resolves, confined to the loader calls below:
+ *
+ *   Native  | driver library (dlopen)        | entry points (dlsym)
+ *   --------+--------------------------------+---------------------
+ *   Flint   | libcuda.so.1, nvcuda.dll       | cuInit, cuMemAlloc, ...
+ *   Slate   | libamdhip64.so, amdhip64.dll   | hipInit, hipMalloc, ...
+ *   Onyx    | the Apple GPU framework        | MTLCreateSystemDefaultDevice,
+ *           | (via the Objective-C runtime)  | plus ObjC selectors
+ *
+ * Those library filenames and symbol strings are the drivers' own
+ * names — the loader resolves those exact bytes, so they stay as
+ * literal strings at the call sites and nowhere else.
  * ========================================================================== */
 
 #include "vbs_backend.h"
@@ -38,11 +47,11 @@
 
 /* Shared kernel-name registry.
  *
- * CUDA and Metal ship kernels under the same names: matvec_<type>
+ * Flint and Onyx ship kernels under the same names: matvec_<type>
  * for linear, embedding_lookup[_<type>] for embedding, and one
  * name per primitive op. The tables below are the union both
  * backends agree on; each backend keeps its own fallback policy
- * for types or kinds missing from a table (Metal falls back to
+ * for types or kinds missing from a table (Onyx falls back to
  * the F32 kernel names and to rms_norm). */
 typedef struct {
     vbs_model_type_t type;
@@ -101,7 +110,7 @@ static const char *vbs_kernel_for_kind(const vbs_kind_kernel_t *table, size_t co
 
 /* Validate a primitive pipeline handle: non-NULL with a live
  * native object (CUfunction / pipeline state). Returns the
- * pipeline, or NULL. Shared by the CUDA and Metal dispatchers. */
+ * pipeline, or NULL. Shared by the Flint and Onyx dispatchers. */
 static vbs_prim_pipeline_t *vbs_prim_pipeline_checked(void *pipeline) {
     vbs_prim_pipeline_t *pp = (vbs_prim_pipeline_t *)pipeline;
     if (!pp || !pp->native) return NULL;
@@ -109,164 +118,164 @@ static vbs_prim_pipeline_t *vbs_prim_pipeline_checked(void *pipeline) {
 }
 
 /* =============================================================================
- * Section 1 — CUDA driver adapter
+ * Section 1 — Flint driver adapter
  * Loads libcuda at runtime; linear/embed/primitive pipelines run the
  * precompiled PTX in kernels/vendor_kernels.ptx.h.
  * ========================================================================== */
 
 
-typedef int CUresult;
-typedef int CUdevice;
-typedef void *CUcontext;
-typedef void *CUmodule;
-typedef void *CUfunction;
-typedef void *CUdeviceptr;
-typedef void *CUstream;
+typedef int flint_result_t;
+typedef int flint_device_t;
+typedef void *flint_context_t;
+typedef void *flint_module_t;
+typedef void *flint_function_t;
+typedef void *flint_deviceptr_t;
+typedef void *flint_stream_t;
 
-#define CUDA_SUCCESS 0
+#define FLINT_SUCCESS 0
 
-typedef CUresult (*cuInit_fn)(unsigned int);
-typedef CUresult (*cuDeviceGet_fn)(CUdevice *, int);
-typedef CUresult (*cuDeviceGetCount_fn)(int *);
-typedef CUresult (*cuDeviceGetName_fn)(char *, int, CUdevice);
-typedef CUresult (*cuCtxCreate_fn)(CUcontext *, unsigned int, CUdevice);
-typedef CUresult (*cuModuleLoadData_fn)(CUmodule *, const void *);
-typedef CUresult (*cuModuleGetFunction_fn)(CUfunction *, CUmodule, const char *);
-typedef CUresult (*cuMemAlloc_fn)(CUdeviceptr *, size_t);
-typedef CUresult (*cuMemFree_fn)(CUdeviceptr);
-typedef CUresult (*cuMemcpyHtoD_fn)(CUdeviceptr, const void *, size_t);
-typedef CUresult (*cuMemcpyDtoH_fn)(void *, CUdeviceptr, size_t);
-typedef CUresult (*cuLaunchKernel_fn)(CUfunction, unsigned int, unsigned int, unsigned int,
+typedef flint_result_t (*flint_init_fn)(unsigned int);
+typedef flint_result_t (*flint_device_get_fn)(flint_device_t *, int);
+typedef flint_result_t (*flint_device_get_count_fn)(int *);
+typedef flint_result_t (*flint_device_get_name_fn)(char *, int, flint_device_t);
+typedef flint_result_t (*flint_ctx_create_fn)(flint_context_t *, unsigned int, flint_device_t);
+typedef flint_result_t (*flint_module_load_data_fn)(flint_module_t *, const void *);
+typedef flint_result_t (*flint_module_get_function_fn)(flint_function_t *, flint_module_t, const char *);
+typedef flint_result_t (*flint_mem_alloc_fn)(flint_deviceptr_t *, size_t);
+typedef flint_result_t (*flint_mem_free_fn)(flint_deviceptr_t);
+typedef flint_result_t (*flint_memcpy_h2d_fn)(flint_deviceptr_t, const void *, size_t);
+typedef flint_result_t (*flint_memcpy_d2h_fn)(void *, flint_deviceptr_t, size_t);
+typedef flint_result_t (*flint_launch_kernel_fn)(flint_function_t, unsigned int, unsigned int, unsigned int,
                                        unsigned int, unsigned int, unsigned int,
-                                       unsigned int, CUstream, void **, void **);
-typedef CUresult (*cuCtxSynchronize_fn)(void);
+                                       unsigned int, flint_stream_t, void **, void **);
+typedef flint_result_t (*flint_ctx_synchronize_fn)(void);
 
 static struct {
     void *handle;
-    cuInit_fn cuInit;
-    cuDeviceGet_fn cuDeviceGet;
-    cuDeviceGetCount_fn cuDeviceGetCount;
-    cuDeviceGetName_fn cuDeviceGetName;
-    cuCtxCreate_fn cuCtxCreate;
-    cuModuleLoadData_fn cuModuleLoadData;
-    cuModuleGetFunction_fn cuModuleGetFunction;
-    cuMemAlloc_fn cuMemAlloc;
-    cuMemFree_fn cuMemFree;
-    cuMemcpyHtoD_fn cuMemcpyHtoD;
-    cuMemcpyDtoH_fn cuMemcpyDtoH;
-    cuLaunchKernel_fn cuLaunchKernel;
-    cuCtxSynchronize_fn cuCtxSynchronize;
-} g_cu;
+    flint_init_fn init;
+    flint_device_get_fn device_get;
+    flint_device_get_count_fn device_get_count;
+    flint_device_get_name_fn device_get_name;
+    flint_ctx_create_fn ctx_create;
+    flint_module_load_data_fn module_load_data;
+    flint_module_get_function_fn module_get_function;
+    flint_mem_alloc_fn mem_alloc;
+    flint_mem_free_fn mem_free;
+    flint_memcpy_h2d_fn memcpy_h2d;
+    flint_memcpy_d2h_fn memcpy_d2h;
+    flint_launch_kernel_fn launch_kernel;
+    flint_ctx_synchronize_fn ctx_synchronize;
+} g_flint;
 
 typedef struct {
-    CUdevice dev;
-    CUcontext ctx;
-    CUmodule mod;
-} vbs_cuda_internal_t;
+    flint_device_t dev;
+    flint_context_t ctx;
+    flint_module_t mod;
+} vbs_flint_internal_t;
 
-static vbs_device_t g_cuda_devices[8];
-static vbs_cuda_internal_t g_cuda_internals[8];
-static int g_cuda_dev_count = 0;
-static bool g_cuda_probed = false;
-static bool g_cuda_ready = false;
-static char g_cuda_last_error[256] = "not probed yet";
+static vbs_device_t g_flint_devices[8];
+static vbs_flint_internal_t g_flint_internals[8];
+static int g_flint_dev_count = 0;
+static bool g_flint_probed = false;
+static bool g_flint_ready = false;
+static char g_flint_last_error[256] = "not probed yet";
 
-const char *vbs_cuda_last_error(void) { return g_cuda_last_error; }
+const char *vbs_flint_last_error(void) { return g_flint_last_error; }
 
 #include "../kernels/vendor_kernels.ptx.h"
 
 /* Resolve one driver entry point, recording which one is missing. */
-static bool cuda_load_fn(const char *name, void **slot) {
-    *slot = vbs_dlsym(g_cu.handle, name);
+static bool flint_load_fn(const char *name, void **slot) {
+    *slot = vbs_dlsym(g_flint.handle, name);
     if (!*slot) {
-        snprintf(g_cuda_last_error, sizeof(g_cuda_last_error),
-                 "CUDA driver lacks %s", name);
+        snprintf(g_flint_last_error, sizeof(g_flint_last_error),
+                 "Flint driver lacks %s", name);
         return false;
     }
     return true;
 }
 
-static bool cuda_init(void) {
-    if (g_cuda_probed) return g_cuda_ready;
-    g_cuda_probed = true;
+static bool flint_init(void) {
+    if (g_flint_probed) return g_flint_ready;
+    g_flint_probed = true;
     static const char *k_loader_names[] = { "libcuda.so.1", "libcuda.so", "nvcuda.dll", NULL };
     for (int i = 0; k_loader_names[i]; i++) {
-        g_cu.handle = vbs_dlopen(k_loader_names[i], 0);
-        if (g_cu.handle) break;
+        g_flint.handle = vbs_dlopen(k_loader_names[i], 0);
+        if (g_flint.handle) break;
     }
-    if (!g_cu.handle) {
-        snprintf(g_cuda_last_error, sizeof(g_cuda_last_error),
-                 "CUDA driver not found (libcuda.so.1 missing)");
+    if (!g_flint.handle) {
+        snprintf(g_flint_last_error, sizeof(g_flint_last_error),
+                 "Flint driver not found (libcuda.so.1 missing)");
         return false;
     }
 
-    if (!cuda_load_fn("cuInit", (void **)&g_cu.cuInit) ||
-        !cuda_load_fn("cuDeviceGet", (void **)&g_cu.cuDeviceGet) ||
-        !cuda_load_fn("cuDeviceGetCount", (void **)&g_cu.cuDeviceGetCount) ||
-        !cuda_load_fn("cuDeviceGetName", (void **)&g_cu.cuDeviceGetName) ||
-        !cuda_load_fn("cuCtxCreate", (void **)&g_cu.cuCtxCreate) ||
-        !cuda_load_fn("cuModuleLoadData", (void **)&g_cu.cuModuleLoadData) ||
-        !cuda_load_fn("cuModuleGetFunction", (void **)&g_cu.cuModuleGetFunction) ||
-        !cuda_load_fn("cuMemAlloc", (void **)&g_cu.cuMemAlloc) ||
-        !cuda_load_fn("cuMemFree", (void **)&g_cu.cuMemFree) ||
-        !cuda_load_fn("cuMemcpyHtoD", (void **)&g_cu.cuMemcpyHtoD) ||
-        !cuda_load_fn("cuMemcpyDtoH", (void **)&g_cu.cuMemcpyDtoH) ||
-        !cuda_load_fn("cuLaunchKernel", (void **)&g_cu.cuLaunchKernel) ||
-        !cuda_load_fn("cuCtxSynchronize", (void **)&g_cu.cuCtxSynchronize)) {
+    if (!flint_load_fn("cuInit", (void **)&g_flint.init) ||
+        !flint_load_fn("cuDeviceGet", (void **)&g_flint.device_get) ||
+        !flint_load_fn("cuDeviceGetCount", (void **)&g_flint.device_get_count) ||
+        !flint_load_fn("cuDeviceGetName", (void **)&g_flint.device_get_name) ||
+        !flint_load_fn("cuCtxCreate", (void **)&g_flint.ctx_create) ||
+        !flint_load_fn("cuModuleLoadData", (void **)&g_flint.module_load_data) ||
+        !flint_load_fn("cuModuleGetFunction", (void **)&g_flint.module_get_function) ||
+        !flint_load_fn("cuMemAlloc", (void **)&g_flint.mem_alloc) ||
+        !flint_load_fn("cuMemFree", (void **)&g_flint.mem_free) ||
+        !flint_load_fn("cuMemcpyHtoD", (void **)&g_flint.memcpy_h2d) ||
+        !flint_load_fn("cuMemcpyDtoH", (void **)&g_flint.memcpy_d2h) ||
+        !flint_load_fn("cuLaunchKernel", (void **)&g_flint.launch_kernel) ||
+        !flint_load_fn("cuCtxSynchronize", (void **)&g_flint.ctx_synchronize)) {
         return false;
     }
 
-    if (g_cu.cuInit(0) != CUDA_SUCCESS) {
-        snprintf(g_cuda_last_error, sizeof(g_cuda_last_error), "cuInit failed");
+    if (g_flint.init(0) != FLINT_SUCCESS) {
+        snprintf(g_flint_last_error, sizeof(g_flint_last_error), "cuInit failed");
         return false;
     }
 
     int count = 0;
-    g_cu.cuDeviceGetCount(&count);
+    g_flint.device_get_count(&count);
     if (count <= 0) {
-        snprintf(g_cuda_last_error, sizeof(g_cuda_last_error),
-                 "no NVIDIA GPU found by CUDA driver");
+        snprintf(g_flint_last_error, sizeof(g_flint_last_error),
+                 "no NVIDIA GPU found by the Flint driver");
         return false;
     }
     if (count > 8) count = 8;
 
     for (int i = 0; i < count; i++) {
-        CUdevice dev;
-        if (g_cu.cuDeviceGet(&dev, i) != CUDA_SUCCESS) continue;
+        flint_device_t dev;
+        if (g_flint.device_get(&dev, i) != FLINT_SUCCESS) continue;
 
         char name[128] = {0};
-        g_cu.cuDeviceGetName(name, sizeof(name) - 1, dev);
-        snprintf(g_cuda_devices[g_cuda_dev_count].name, 128, "NVIDIA %s", name);
-        g_cuda_devices[g_cuda_dev_count].type = VBS_BACKEND_CUDA;
-        g_cuda_devices[g_cuda_dev_count].internal_handle = &g_cuda_internals[g_cuda_dev_count];
+        g_flint.device_get_name(name, sizeof(name) - 1, dev);
+        snprintf(g_flint_devices[g_flint_dev_count].name, 128, "NVIDIA %s", name);
+        g_flint_devices[g_flint_dev_count].type = VBS_BACKEND_FLINT;
+        g_flint_devices[g_flint_dev_count].internal_handle = &g_flint_internals[g_flint_dev_count];
 
-        vbs_cuda_internal_t *ci = &g_cuda_internals[g_cuda_dev_count];
+        vbs_flint_internal_t *ci = &g_flint_internals[g_flint_dev_count];
         ci->dev = dev;
-        if (g_cu.cuCtxCreate(&ci->ctx, 0, dev) != CUDA_SUCCESS) continue;
-        if (g_cu.cuModuleLoadData(&ci->mod, g_vendor_kernels_ptx) != CUDA_SUCCESS) continue;
+        if (g_flint.ctx_create(&ci->ctx, 0, dev) != FLINT_SUCCESS) continue;
+        if (g_flint.module_load_data(&ci->mod, g_vendor_kernels_ptx) != FLINT_SUCCESS) continue;
 
-        g_cuda_dev_count++;
+        g_flint_dev_count++;
     }
-    g_cuda_ready = g_cuda_dev_count > 0;
-    if (g_cuda_ready) {
-        snprintf(g_cuda_last_error, sizeof(g_cuda_last_error), "ok");
+    g_flint_ready = g_flint_dev_count > 0;
+    if (g_flint_ready) {
+        snprintf(g_flint_last_error, sizeof(g_flint_last_error), "ok");
     } else {
-        snprintf(g_cuda_last_error, sizeof(g_cuda_last_error),
-                 "no CUDA device initialized (context or PTX module failed)");
+        snprintf(g_flint_last_error, sizeof(g_flint_last_error),
+                 "no Flint device initialized (context or PTX module failed)");
     }
-    return g_cuda_ready;
+    return g_flint_ready;
 }
 
-static size_t cuda_get_device_count(void) { return (size_t)g_cuda_dev_count; }
-static vbs_device_t *cuda_get_device(size_t i) { return &g_cuda_devices[i]; }
+static size_t flint_get_device_count(void) { return (size_t)g_flint_dev_count; }
+static vbs_device_t *flint_get_device(size_t i) { return &g_flint_devices[i]; }
 
-static vbs_buffer_t *cuda_alloc_buffer(vbs_device_t *dev, size_t bytes, bool shared) {
+static vbs_buffer_t *flint_alloc_buffer(vbs_device_t *dev, size_t bytes, bool shared) {
     (void)shared;
-    CUdeviceptr dptr = 0;
-    if (g_cu.cuMemAlloc(&dptr, bytes) != CUDA_SUCCESS) return NULL;
+    flint_deviceptr_t dptr = 0;
+    if (g_flint.mem_alloc(&dptr, bytes) != FLINT_SUCCESS) return NULL;
     vbs_buffer_t *b = (vbs_buffer_t *)calloc(1, sizeof(vbs_buffer_t));
     if (!b) {
-        g_cu.cuMemFree(dptr);
+        g_flint.mem_free(dptr);
         return NULL;
     }
     b->internal_handle = (void *)(uintptr_t)dptr;
@@ -276,36 +285,36 @@ static vbs_buffer_t *cuda_alloc_buffer(vbs_device_t *dev, size_t bytes, bool sha
     return b;
 }
 
-static void cuda_free_buffer(vbs_buffer_t *b) {
+static void flint_free_buffer(vbs_buffer_t *b) {
     if (!b) return;
-    g_cu.cuMemFree((CUdeviceptr)(uintptr_t)b->internal_handle);
+    g_flint.mem_free((flint_deviceptr_t)(uintptr_t)b->internal_handle);
     free(b->host_ptr);
     free(b);
 }
 
-static bool cuda_copy_to_device(vbs_buffer_t *dst, const void *src, size_t bytes) {
-    return g_cu.cuMemcpyHtoD((CUdeviceptr)(uintptr_t)dst->internal_handle, src, bytes) == CUDA_SUCCESS;
+static bool flint_copy_to_device(vbs_buffer_t *dst, const void *src, size_t bytes) {
+    return g_flint.memcpy_h2d((flint_deviceptr_t)(uintptr_t)dst->internal_handle, src, bytes) == FLINT_SUCCESS;
 }
 
-static bool cuda_copy_to_host(void *dst, const vbs_buffer_t *src, size_t bytes) {
-    return g_cu.cuMemcpyDtoH(dst, (CUdeviceptr)(uintptr_t)src->internal_handle, bytes) == CUDA_SUCCESS;
+static bool flint_copy_to_host(void *dst, const vbs_buffer_t *src, size_t bytes) {
+    return g_flint.memcpy_d2h(dst, (flint_deviceptr_t)(uintptr_t)src->internal_handle, bytes) == FLINT_SUCCESS;
 }
 
 /* Kernel names come from the shared registry at the top of this
  * file (vbs_kernel_for_type / vbs_kernel_for_kind). */
 
-static CUfunction cuda_get_function(vbs_device_t *dev, const char *kname,
+static flint_function_t flint_get_function(vbs_device_t *dev, const char *kname,
                                     char *err_buf, size_t err_cap, const char *fmt) {
-    vbs_cuda_internal_t *ci = (vbs_cuda_internal_t *)dev->internal_handle;
-    CUfunction fn = NULL;
-    if (g_cu.cuModuleGetFunction(&fn, ci->mod, kname) != CUDA_SUCCESS) {
+    vbs_flint_internal_t *ci = (vbs_flint_internal_t *)dev->internal_handle;
+    flint_function_t fn = NULL;
+    if (g_flint.module_get_function(&fn, ci->mod, kname) != FLINT_SUCCESS) {
         snprintf(err_buf, err_cap, fmt, kname);
         return NULL;
     }
     return fn;
 }
 
-static vbs_prim_pipeline_t *cuda_wrap_prim(CUfunction fn, vbs_op_kind_t kind) {
+static vbs_prim_pipeline_t *flint_wrap_prim(flint_function_t fn, vbs_op_kind_t kind) {
     vbs_prim_pipeline_t *pp = (vbs_prim_pipeline_t *)malloc(sizeof(vbs_prim_pipeline_t));
     if (!pp) return NULL;
     pp->native = (void *)fn;
@@ -313,44 +322,44 @@ static vbs_prim_pipeline_t *cuda_wrap_prim(CUfunction fn, vbs_op_kind_t kind) {
     return pp;
 }
 
-static void *cuda_compile_linear_pipeline(vbs_device_t *dev, vbs_model_type_t type, char *err_buf, size_t err_cap) {
+static void *flint_compile_linear_pipeline(vbs_device_t *dev, vbs_model_type_t type, char *err_buf, size_t err_cap) {
     const char *kname = vbs_kernel_for_type(k_vbs_linear_kernels,
                                             sizeof(k_vbs_linear_kernels) / sizeof(k_vbs_linear_kernels[0]),
                                             type);
     if (!kname) {
-        snprintf(err_buf, err_cap, "CUDA linear pipeline refusal: no kernel for weight type %d", (int)type);
+        snprintf(err_buf, err_cap, "Flint linear pipeline refusal: no kernel for weight type %d", (int)type);
         return NULL;
     }
-    return (void *)cuda_get_function(dev, kname, err_buf, err_cap, "CUDA kernel %s not found in PTX");
+    return (void *)flint_get_function(dev, kname, err_buf, err_cap, "Flint kernel %s not found in PTX");
 }
 
-static void *cuda_compile_embed_pipeline(vbs_device_t *dev, vbs_model_type_t type, char *err_buf, size_t err_cap) {
+static void *flint_compile_embed_pipeline(vbs_device_t *dev, vbs_model_type_t type, char *err_buf, size_t err_cap) {
     const char *kname = vbs_kernel_for_type(k_vbs_embed_kernels,
                                             sizeof(k_vbs_embed_kernels) / sizeof(k_vbs_embed_kernels[0]),
                                             type);
     if (!kname) {
-        snprintf(err_buf, err_cap, "CUDA embedding pipeline refusal: no kernel for type %d", (int)type);
+        snprintf(err_buf, err_cap, "Flint embedding pipeline refusal: no kernel for type %d", (int)type);
         return NULL;
     }
-    CUfunction fn = cuda_get_function(dev, kname, err_buf, err_cap, "CUDA embedding kernel %s not found");
+    flint_function_t fn = flint_get_function(dev, kname, err_buf, err_cap, "Flint embedding kernel %s not found");
     if (!fn) return NULL;
-    return cuda_wrap_prim(fn, VBS_OP_EMBEDDING);
+    return flint_wrap_prim(fn, VBS_OP_EMBEDDING);
 }
 
-static void *cuda_compile_primitive_pipeline(vbs_device_t *dev, vbs_op_kind_t kind, char *err_buf, size_t err_cap) {
+static void *flint_compile_primitive_pipeline(vbs_device_t *dev, vbs_op_kind_t kind, char *err_buf, size_t err_cap) {
     const char *kname = vbs_kernel_for_kind(k_vbs_prim_kernels,
                                             sizeof(k_vbs_prim_kernels) / sizeof(k_vbs_prim_kernels[0]),
                                             kind);
     if (!kname) {
-        snprintf(err_buf, err_cap, "CUDA has no primitive kernel for op kind %d", (int)kind);
+        snprintf(err_buf, err_cap, "Flint has no primitive kernel for op kind %d", (int)kind);
         return NULL;
     }
-    CUfunction fn = cuda_get_function(dev, kname, err_buf, err_cap, "CUDA primitive %s not found");
+    flint_function_t fn = flint_get_function(dev, kname, err_buf, err_cap, "Flint primitive %s not found");
     if (!fn) return NULL;
-    return cuda_wrap_prim(fn, kind);
+    return flint_wrap_prim(fn, kind);
 }
 
-static bool cuda_dispatch_linear_tile(
+static bool flint_dispatch_linear_tile(
     vbs_device_t *dev, void *pipeline,
     vbs_buffer_t *wp, vbs_buffer_t *ws, size_t copied_bytes,
     vbs_buffer_t *in, vbs_buffer_t *out,
@@ -360,10 +369,10 @@ static bool cuda_dispatch_linear_tile(
     (void)dev; (void)ws; (void)copied_bytes; (void)col_off; (void)row_off; (void)accumulate;
     void *args[] = { &wp->internal_handle, &in->internal_handle, &out->internal_handle, &cols, &rows };
     unsigned int grid = (rows + 31) / 32;
-    return g_cu.cuLaunchKernel((CUfunction)pipeline, grid, 1, 1, 32, 1, 1, 0, NULL, args, NULL) == CUDA_SUCCESS;
+    return g_flint.launch_kernel((flint_function_t)pipeline, grid, 1, 1, 32, 1, 1, 0, NULL, args, NULL) == FLINT_SUCCESS;
 }
 
-static bool cuda_dispatch_primitive(
+static bool flint_dispatch_primitive(
     vbs_device_t *dev, void *pipeline,
     const vbs_arg_t *args, size_t n_args,
     size_t grid_x, size_t block_x
@@ -410,32 +419,32 @@ static bool cuda_dispatch_primitive(
         }
     }
 
-    return g_cu.cuLaunchKernel((CUfunction)pp->native, (unsigned int)grid_x, 1, 1, (unsigned int)block_x, 1, 1, 0, NULL, params, NULL) == CUDA_SUCCESS;
+    return g_flint.launch_kernel((flint_function_t)pp->native, (unsigned int)grid_x, 1, 1, (unsigned int)block_x, 1, 1, 0, NULL, params, NULL) == FLINT_SUCCESS;
 }
 
-static void cuda_synchronize(vbs_device_t *dev) {
+static void flint_synchronize(vbs_device_t *dev) {
     (void)dev;
-    g_cu.cuCtxSynchronize();
+    g_flint.ctx_synchronize();
 }
 
-const vbs_backend_ops_t g_vbs_cuda_backend = {
-    .init = cuda_init,
-    .get_device_count = cuda_get_device_count,
-    .get_device = cuda_get_device,
-    .alloc_buffer = cuda_alloc_buffer,
-    .free_buffer = cuda_free_buffer,
-    .copy_to_device = cuda_copy_to_device,
-    .copy_to_host = cuda_copy_to_host,
-    .compile_linear_pipeline = cuda_compile_linear_pipeline,
-    .compile_embed_pipeline = cuda_compile_embed_pipeline,
-    .compile_primitive_pipeline = cuda_compile_primitive_pipeline,
-    .dispatch_linear_tile = cuda_dispatch_linear_tile,
-    .dispatch_primitive = cuda_dispatch_primitive,
-    .synchronize_device = cuda_synchronize
+const vbs_backend_ops_t g_vbs_flint_backend = {
+    .init = flint_init,
+    .get_device_count = flint_get_device_count,
+    .get_device = flint_get_device,
+    .alloc_buffer = flint_alloc_buffer,
+    .free_buffer = flint_free_buffer,
+    .copy_to_device = flint_copy_to_device,
+    .copy_to_host = flint_copy_to_host,
+    .compile_linear_pipeline = flint_compile_linear_pipeline,
+    .compile_embed_pipeline = flint_compile_embed_pipeline,
+    .compile_primitive_pipeline = flint_compile_primitive_pipeline,
+    .dispatch_linear_tile = flint_dispatch_linear_tile,
+    .dispatch_primitive = flint_dispatch_primitive,
+    .synchronize_device = flint_synchronize
 };
 
 /* =============================================================================
- * Section 2 — HIP driver adapter (ROCm)
+ * Section 2 — Slate driver adapter
  *
  * Loads libamdhip64 at runtime. Primitives and linear tiles run
  * host-staged (device -> host -> compute -> device) through the shared
@@ -443,73 +452,73 @@ const vbs_backend_ops_t g_vbs_cuda_backend = {
  * from the CPU backend. rope honors the bridge theta.
  *
  * Honest limits:
- *   - No ROCm hardware is present in the build VM, so the HIP calls
+ *   - No AMD GPU hardware is present in the build VM, so the Slate calls
  *     themselves are verified by compile only; the MATH is verified
  *     through the CPU backend, which runs the same code.
- *   - vbs_hip_load_kernel() loads a HIP code object (HSACO), not raw
+ *   - vbs_slate_load_kernel() loads a Slate code object (HSACO), not raw
  *     SPIR-V: hipModuleLoadData does not accept SPIR-V. A real GPU
- *     kernel path for HIP needs the GCN emitter output assembled to
+ *     kernel path for Slate needs the GCN emitter output assembled to
  *     HSACO offline — a future step, not claimed here.
  *   - Primitives run host-staged, so they are correct but not fast.
- *     They exist so a ROCm machine produces right answers everywhere,
+ *     They exist so an AMD GPU machine produces right answers everywhere,
  *     not fast answers in some ops and refusals in others.
  * ========================================================================== */
 
 
-typedef int hipError_t;
-typedef void *hipDevice_t;
-typedef void *hipCtx_t;
-typedef void *hipModule_t;
-typedef void *hipFunction_t;
-typedef void *hipStream_t;
-typedef void *hipDeviceptr_t;
+typedef int slate_error_t;
+typedef void *slate_device_t;
+typedef void *slate_context_t;
+typedef void *slate_module_t;
+typedef void *slate_function_t;
+typedef void *slate_stream_t;
+typedef void *slate_deviceptr_t;
 
-#define HIP_SUCCESS 0
+#define SLATE_SUCCESS 0
 
-typedef hipError_t (*hipInit_fn)(unsigned int);
-typedef hipError_t (*hipDeviceGet_fn)(hipDevice_t *, int);
-typedef hipError_t (*hipGetDeviceCount_fn)(int *);
-typedef hipError_t (*hipDeviceGetName_fn)(char *, int, int);
-typedef hipError_t (*hipCtxCreate_fn)(hipCtx_t *, unsigned int, hipDevice_t);
-typedef hipError_t (*hipModuleLoadData_fn)(hipModule_t *, const void *);
-typedef hipError_t (*hipModuleGetFunction_fn)(hipFunction_t *, hipModule_t, const char *);
-typedef hipError_t (*hipLaunchKernel_fn)(hipFunction_t, unsigned int, unsigned int,
+typedef slate_error_t (*slate_init_fn)(unsigned int);
+typedef slate_error_t (*slate_device_get_fn)(slate_device_t *, int);
+typedef slate_error_t (*slate_device_get_count_fn)(int *);
+typedef slate_error_t (*slate_device_get_name_fn)(char *, int, int);
+typedef slate_error_t (*slate_ctx_create_fn)(slate_context_t *, unsigned int, slate_device_t);
+typedef slate_error_t (*slate_module_load_data_fn)(slate_module_t *, const void *);
+typedef slate_error_t (*slate_module_get_function_fn)(slate_function_t *, slate_module_t, const char *);
+typedef slate_error_t (*slate_launch_kernel_fn)(slate_function_t, unsigned int, unsigned int,
                                          unsigned int, unsigned int, unsigned int,
-                                         unsigned int, hipStream_t,
+                                         unsigned int, slate_stream_t,
                                          void **, void **);
-typedef hipError_t (*hipMalloc_fn)(hipDeviceptr_t *, size_t);
-typedef hipError_t (*hipFree_fn)(hipDeviceptr_t);
-typedef hipError_t (*hipMemcpyHtoD_fn)(hipDeviceptr_t, const void *, size_t);
-typedef hipError_t (*hipMemcpyDtoH_fn)(void *, hipDeviceptr_t, size_t);
-typedef hipError_t (*hipCtxSynchronize_fn)(void);
+typedef slate_error_t (*slate_malloc_fn)(slate_deviceptr_t *, size_t);
+typedef slate_error_t (*slate_free_fn)(slate_deviceptr_t);
+typedef slate_error_t (*slate_memcpy_h2d_fn)(slate_deviceptr_t, const void *, size_t);
+typedef slate_error_t (*slate_memcpy_d2h_fn)(void *, slate_deviceptr_t, size_t);
+typedef slate_error_t (*slate_ctx_synchronize_fn)(void);
 
 static struct {
     void *handle;
-    hipInit_fn hipInit;
-    hipDeviceGet_fn hipDeviceGet;
-    hipGetDeviceCount_fn hipGetDeviceCount;
-    hipDeviceGetName_fn hipDeviceGetName;
-    hipCtxCreate_fn hipCtxCreate;
-    hipModuleLoadData_fn hipModuleLoadData;
-    hipModuleGetFunction_fn hipModuleGetFunction;
-    hipLaunchKernel_fn hipLaunchKernel;
-    hipMalloc_fn hipMalloc;
-    hipFree_fn hipFree;
-    hipMemcpyHtoD_fn hipMemcpyHtoD;
-    hipMemcpyDtoH_fn hipMemcpyDtoH;
-    hipCtxSynchronize_fn hipCtxSynchronize;
-    hipDevice_t device;
-    hipCtx_t ctx;
-    hipModule_t module;
+    slate_init_fn init;
+    slate_device_get_fn device_get;
+    slate_device_get_count_fn device_get_count;
+    slate_device_get_name_fn device_get_name;
+    slate_ctx_create_fn ctx_create;
+    slate_module_load_data_fn module_load_data;
+    slate_module_get_function_fn module_get_function;
+    slate_launch_kernel_fn launch_kernel;
+    slate_malloc_fn malloc;
+    slate_free_fn free;
+    slate_memcpy_h2d_fn memcpy_h2d;
+    slate_memcpy_d2h_fn memcpy_d2h;
+    slate_ctx_synchronize_fn ctx_synchronize;
+    slate_device_t device;
+    slate_context_t ctx;
+    slate_module_t module;
     bool probed;
     bool ready;
-} g_hip;
+} g_slate;
 
-static char g_hip_last_error[256] = "not probed yet";
-static vbs_device_t g_hip_devices[8];
-static int g_hip_dev_count = 0;
+static char g_slate_last_error[256] = "not probed yet";
+static vbs_device_t g_slate_devices[8];
+static int g_slate_dev_count = 0;
 
-const char *vbs_hip_last_error(void) { return g_hip_last_error; }
+const char *vbs_slate_last_error(void) { return g_slate_last_error; }
 
 /* Pipeline handles (vbs_host_linear_pipeline_t /
  * vbs_host_prim_pipeline_t) and the compile_* wrappers live in
@@ -524,8 +533,8 @@ static void *dev_to_host_bytes(void *dptr, size_t byte_off, size_t n_bytes) {
     uint8_t *h = (uint8_t *)malloc(n_bytes ? n_bytes : 1);
     if (!h) return NULL;
     if (n_bytes == 0) return h;
-    if (g_hip.hipMemcpyDtoH(h, (hipDeviceptr_t)((uint8_t *)dptr + byte_off),
-                            n_bytes) != HIP_SUCCESS) {
+    if (g_slate.memcpy_d2h(h, (slate_deviceptr_t)((uint8_t *)dptr + byte_off),
+                            n_bytes) != SLATE_SUCCESS) {
         free(h);
         return NULL;
     }
@@ -535,8 +544,8 @@ static void *dev_to_host_bytes(void *dptr, size_t byte_off, size_t n_bytes) {
 static bool host_to_dev_bytes(void *dptr, size_t byte_off,
                               const void *h, size_t n_bytes) {
     if (n_bytes == 0) return true;
-    return g_hip.hipMemcpyHtoD((hipDeviceptr_t)((uint8_t *)dptr + byte_off),
-                               h, n_bytes) == HIP_SUCCESS;
+    return g_slate.memcpy_h2d((slate_deviceptr_t)((uint8_t *)dptr + byte_off),
+                               h, n_bytes) == SLATE_SUCCESS;
 }
 
 /* ------------------------------------------------------------------ */
@@ -544,19 +553,19 @@ static bool host_to_dev_bytes(void *dptr, size_t byte_off,
 /* ------------------------------------------------------------------ */
 
 /* Resolve a required driver entry point, recording which is missing. */
-static bool hip_load_required(const char *name, void **slot) {
-    *slot = vbs_dlsym(g_hip.handle, name);
+static bool slate_load_required(const char *name, void **slot) {
+    *slot = vbs_dlsym(g_slate.handle, name);
     if (!*slot) {
-        snprintf(g_hip_last_error, sizeof(g_hip_last_error),
-                 "ROCm runtime lacks %s", name);
+        snprintf(g_slate_last_error, sizeof(g_slate_last_error),
+                 "Slate runtime lacks %s", name);
         return false;
     }
     return true;
 }
 
-static bool hip_init(void) {
-    if (g_hip.probed) return g_hip.ready;
-    g_hip.probed = true;
+static bool slate_init(void) {
+    if (g_slate.probed) return g_slate.ready;
+    g_slate.probed = true;
 
     static const char *paths[] = {
         "libamdhip64.so", "libamdhip64.so.5", "libamdhip64.so.6",
@@ -565,76 +574,76 @@ static bool hip_init(void) {
         "amdhip64.dll", NULL
     };
     for (int i = 0; paths[i]; i++) {
-        g_hip.handle = vbs_dlopen(paths[i], 0);
-        if (g_hip.handle) break;
+        g_slate.handle = vbs_dlopen(paths[i], 0);
+        if (g_slate.handle) break;
     }
-    if (!g_hip.handle) {
-        snprintf(g_hip_last_error, sizeof(g_hip_last_error),
-                 "ROCm runtime not found (libamdhip64.so missing)");
+    if (!g_slate.handle) {
+        snprintf(g_slate_last_error, sizeof(g_slate_last_error),
+                 "Slate runtime not found (libamdhip64.so missing)");
         return false;
     }
 
-    if (!hip_load_required("hipInit", (void **)&g_hip.hipInit) ||
-        !hip_load_required("hipGetDeviceCount", (void **)&g_hip.hipGetDeviceCount) ||
-        !hip_load_required("hipDeviceGetName", (void **)&g_hip.hipDeviceGetName) ||
-        !hip_load_required("hipMalloc", (void **)&g_hip.hipMalloc) ||
-        !hip_load_required("hipFree", (void **)&g_hip.hipFree) ||
-        !hip_load_required("hipMemcpyHtoD", (void **)&g_hip.hipMemcpyHtoD) ||
-        !hip_load_required("hipMemcpyDtoH", (void **)&g_hip.hipMemcpyDtoH) ||
-        !hip_load_required("hipCtxSynchronize", (void **)&g_hip.hipCtxSynchronize)) {
+    if (!slate_load_required("hipInit", (void **)&g_slate.init) ||
+        !slate_load_required("hipGetDeviceCount", (void **)&g_slate.device_get_count) ||
+        !slate_load_required("hipDeviceGetName", (void **)&g_slate.device_get_name) ||
+        !slate_load_required("hipMalloc", (void **)&g_slate.malloc) ||
+        !slate_load_required("hipFree", (void **)&g_slate.free) ||
+        !slate_load_required("hipMemcpyHtoD", (void **)&g_slate.memcpy_h2d) ||
+        !slate_load_required("hipMemcpyDtoH", (void **)&g_slate.memcpy_d2h) ||
+        !slate_load_required("hipCtxSynchronize", (void **)&g_slate.ctx_synchronize)) {
         return false;
     }
     /* Optional: context/module/kernel entry points, used only when present. */
-    g_hip.hipDeviceGet = (hipDeviceGet_fn)vbs_dlsym(g_hip.handle, "hipDeviceGet");
-    g_hip.hipCtxCreate = (hipCtxCreate_fn)vbs_dlsym(g_hip.handle, "hipCtxCreate");
-    g_hip.hipModuleLoadData = (hipModuleLoadData_fn)vbs_dlsym(g_hip.handle, "hipModuleLoadData");
-    g_hip.hipModuleGetFunction = (hipModuleGetFunction_fn)vbs_dlsym(g_hip.handle, "hipModuleGetFunction");
-    g_hip.hipLaunchKernel = (hipLaunchKernel_fn)vbs_dlsym(g_hip.handle, "hipLaunchKernel");
+    g_slate.device_get = (slate_device_get_fn)vbs_dlsym(g_slate.handle, "hipDeviceGet");
+    g_slate.ctx_create = (slate_ctx_create_fn)vbs_dlsym(g_slate.handle, "hipCtxCreate");
+    g_slate.module_load_data = (slate_module_load_data_fn)vbs_dlsym(g_slate.handle, "hipModuleLoadData");
+    g_slate.module_get_function = (slate_module_get_function_fn)vbs_dlsym(g_slate.handle, "hipModuleGetFunction");
+    g_slate.launch_kernel = (slate_launch_kernel_fn)vbs_dlsym(g_slate.handle, "hipLaunchKernel");
 
-    if (g_hip.hipInit(0) != HIP_SUCCESS) {
-        snprintf(g_hip_last_error, sizeof(g_hip_last_error),
+    if (g_slate.init(0) != SLATE_SUCCESS) {
+        snprintf(g_slate_last_error, sizeof(g_slate_last_error),
                  "hipInit failed");
         return false;
     }
     int count = 0;
-    g_hip.hipGetDeviceCount(&count);
+    g_slate.device_get_count(&count);
     if (count <= 0) {
-        snprintf(g_hip_last_error, sizeof(g_hip_last_error),
-                 "no AMD GPU found by ROCm");
+        snprintf(g_slate_last_error, sizeof(g_slate_last_error),
+                 "no AMD GPU found by the Slate runtime");
         return false;
     }
     if (count > 8) count = 8;
 
     /* Context for device 0, when the loader provides it. */
-    if (g_hip.hipDeviceGet && g_hip.hipCtxCreate) {
-        if (g_hip.hipDeviceGet(&g_hip.device, 0) == HIP_SUCCESS)
-            g_hip.hipCtxCreate(&g_hip.ctx, 0, g_hip.device);
+    if (g_slate.device_get && g_slate.ctx_create) {
+        if (g_slate.device_get(&g_slate.device, 0) == SLATE_SUCCESS)
+            g_slate.ctx_create(&g_slate.ctx, 0, g_slate.device);
     }
 
     for (int i = 0; i < count; i++) {
         char name[128] = {0};
-        g_hip.hipDeviceGetName(name, sizeof(name) - 1, i);
-        snprintf(g_hip_devices[i].name, 128, "AMD %s", name);
-        g_hip_devices[i].type = VBS_BACKEND_HIP;
-        g_hip_devices[i].internal_handle = (void *)(intptr_t)i;
+        g_slate.device_get_name(name, sizeof(name) - 1, i);
+        snprintf(g_slate_devices[i].name, 128, "AMD %s", name);
+        g_slate_devices[i].type = VBS_BACKEND_SLATE;
+        g_slate_devices[i].internal_handle = (void *)(intptr_t)i;
     }
-    g_hip_dev_count = count;
-    g_hip.ready = true;
-    snprintf(g_hip_last_error, sizeof(g_hip_last_error), "ok");
+    g_slate_dev_count = count;
+    g_slate.ready = true;
+    snprintf(g_slate_last_error, sizeof(g_slate_last_error), "ok");
     return true;
 }
 
-static size_t hip_get_device_count(void) { return (size_t)g_hip_dev_count; }
-static vbs_device_t *hip_get_device(size_t i) { return &g_hip_devices[i]; }
+static size_t slate_get_device_count(void) { return (size_t)g_slate_dev_count; }
+static vbs_device_t *slate_get_device(size_t i) { return &g_slate_devices[i]; }
 
-static vbs_buffer_t *hip_alloc_buffer(vbs_device_t *dev, size_t bytes,
+static vbs_buffer_t *slate_alloc_buffer(vbs_device_t *dev, size_t bytes,
                                       bool shared) {
     (void)shared;
     if (bytes == 0) bytes = 1;
-    hipDeviceptr_t dptr = NULL;
-    if (g_hip.hipMalloc(&dptr, bytes) != HIP_SUCCESS) return NULL;
+    slate_deviceptr_t dptr = NULL;
+    if (g_slate.malloc(&dptr, bytes) != SLATE_SUCCESS) return NULL;
     vbs_buffer_t *b = (vbs_buffer_t *)calloc(1, sizeof(vbs_buffer_t));
-    if (!b) { g_hip.hipFree(dptr); return NULL; }
+    if (!b) { g_slate.free(dptr); return NULL; }
     b->internal_handle = dptr;
     b->size = bytes;
     b->device = dev;
@@ -642,35 +651,35 @@ static vbs_buffer_t *hip_alloc_buffer(vbs_device_t *dev, size_t bytes,
     return b;
 }
 
-static void hip_free_buffer(vbs_buffer_t *b) {
+static void slate_free_buffer(vbs_buffer_t *b) {
     if (!b) return;
-    g_hip.hipFree((hipDeviceptr_t)b->internal_handle);
+    g_slate.free((slate_deviceptr_t)b->internal_handle);
     free(b->host_ptr);
     free(b);
 }
 
-static bool hip_copy_to_device(vbs_buffer_t *dst, const void *src,
+static bool slate_copy_to_device(vbs_buffer_t *dst, const void *src,
                                size_t bytes) {
     if (!dst || !src) return false;
-    return g_hip.hipMemcpyHtoD((hipDeviceptr_t)dst->internal_handle, src,
-                               bytes) == HIP_SUCCESS;
+    return g_slate.memcpy_h2d((slate_deviceptr_t)dst->internal_handle, src,
+                               bytes) == SLATE_SUCCESS;
 }
 
-static bool hip_copy_to_host(void *dst, const vbs_buffer_t *src,
+static bool slate_copy_to_host(void *dst, const vbs_buffer_t *src,
                              size_t bytes) {
     if (!dst || !src) return false;
-    return g_hip.hipMemcpyDtoH(dst, (hipDeviceptr_t)src->internal_handle,
-                               bytes) == HIP_SUCCESS;
+    return g_slate.memcpy_d2h(dst, (slate_deviceptr_t)src->internal_handle,
+                               bytes) == SLATE_SUCCESS;
 }
 
-/* Load a HIP code object (HSACO) at runtime. This does NOT accept raw
+/* Load a Slate code object (HSACO) at runtime. This does NOT accept raw
  * SPIR-V — hipModuleLoadData takes code objects; SPIR-V needs offline
  * compilation to HSACO first (a future step for the GCN emitter). */
-int vbs_hip_load_kernel(const uint8_t *code, size_t len) {
+int vbs_slate_load_kernel(const uint8_t *code, size_t len) {
     (void)len;
-    if (!code || !g_hip.hipModuleLoadData) return -1;
-    if (g_hip.hipModuleLoadData(&g_hip.module, code) != HIP_SUCCESS) {
-        fprintf(stderr, "[VBS/HIP] hipModuleLoadData failed\n");
+    if (!code || !g_slate.module_load_data) return -1;
+    if (g_slate.module_load_data(&g_slate.module, code) != SLATE_SUCCESS) {
+        fprintf(stderr, "[VBS/Slate] hipModuleLoadData failed\n");
         return -1;
     }
     return 0;
@@ -680,39 +689,39 @@ int vbs_hip_load_kernel(const uint8_t *code, size_t len) {
 /* Pipelines                                                           */
 /* ------------------------------------------------------------------ */
 
-static void *hip_compile_linear_pipeline(vbs_device_t *dev,
+static void *slate_compile_linear_pipeline(vbs_device_t *dev,
                                          vbs_model_type_t type,
                                          char *err_buf, size_t err_cap) {
     (void)dev;
-    return vbs_host_compile_linear_pipeline("HIP backend", type, err_buf, err_cap);
+    return vbs_host_compile_linear_pipeline("Slate backend", type, err_buf, err_cap);
 }
 
-static void *hip_compile_embed_pipeline(vbs_device_t *dev,
+static void *slate_compile_embed_pipeline(vbs_device_t *dev,
                                         vbs_model_type_t type,
                                         char *err_buf, size_t err_cap) {
     (void)dev;
-    return vbs_host_compile_embed_pipeline("HIP backend", type, err_buf, err_cap);
+    return vbs_host_compile_embed_pipeline("Slate backend", type, err_buf, err_cap);
 }
 
-static void *hip_compile_primitive_pipeline(vbs_device_t *dev,
+static void *slate_compile_primitive_pipeline(vbs_device_t *dev,
                                             vbs_op_kind_t kind,
                                             char *err_buf, size_t err_cap) {
     (void)dev;
-    return vbs_host_compile_primitive_pipeline("HIP backend", kind, err_buf, err_cap);
+    return vbs_host_compile_primitive_pipeline("Slate backend", kind, err_buf, err_cap);
 }
 
 /* ------------------------------------------------------------------ */
 /* Dispatch (host-staged: device -> host math -> device)               */
 /* ------------------------------------------------------------------ */
 
-static bool hip_dispatch_linear_tile(
+static bool slate_dispatch_linear_tile(
     vbs_device_t *dev, void *pipeline,
     vbs_buffer_t *wp, vbs_buffer_t *ws, size_t copied_bytes,
     vbs_buffer_t *in, vbs_buffer_t *out,
     uint32_t cols, uint32_t rows, uint32_t col_off, uint32_t row_off,
     bool accumulate) {
     /* The device handle is not dereferenced here (staging runs
-     * through the loaded HIP entry points), but a dispatch with no
+     * through the loaded Slate entry points), but a dispatch with no
      * device is a caller bug: refuse it instead of proceeding. */
     if (!dev) return false;
     vbs_host_linear_pipeline_t *p = (vbs_host_linear_pipeline_t *)pipeline;
@@ -724,7 +733,7 @@ static bool hip_dispatch_linear_tile(
 
     /* Preserve the earlier copy step: stage -> private copy. */
     if (ws && ws->host_ptr && copied_bytes > 0)
-        g_hip.hipMemcpyHtoD((hipDeviceptr_t)wp->internal_handle,
+        g_slate.memcpy_h2d((slate_deviceptr_t)wp->internal_handle,
                             ws->host_ptr, copied_bytes);
 
     /* Packed weights: staging tile (already host) or resident tensor. */
@@ -762,7 +771,7 @@ static bool hip_dispatch_linear_tile(
  * order (vbs_specializer_bridge.h). Each stages its inputs to the
  * host, runs the shared host math, and stages the result back. */
 
-static bool hip_prim_embed(const vbs_host_prim_pipeline_t *pp,
+static bool slate_prim_embed(const vbs_host_prim_pipeline_t *pp,
                            const vbs_arg_t *args, size_t n_args) {
     if (n_args != 4) return false;
     uint32_t token = *(const uint32_t *)args[1].value;
@@ -783,7 +792,7 @@ static bool hip_prim_embed(const vbs_host_prim_pipeline_t *pp,
     return ok;
 }
 
-static bool hip_prim_norm(const vbs_arg_t *args, size_t n_args) {
+static bool slate_prim_norm(const vbs_arg_t *args, size_t n_args) {
     if (n_args != 5) return false;
     uint32_t dim = *(const uint32_t *)args[3].value;
     float eps = *(const float *)args[4].value;
@@ -800,7 +809,7 @@ static bool hip_prim_norm(const vbs_arg_t *args, size_t n_args) {
     return ok;
 }
 
-static bool hip_prim_rope(const vbs_arg_t *args, size_t n_args) {
+static bool slate_prim_rope(const vbs_arg_t *args, size_t n_args) {
     if (n_args != 5) return false;
     uint32_t pos = *(const uint32_t *)args[1].value;
     uint32_t hd = *(const uint32_t *)args[2].value;
@@ -816,7 +825,7 @@ static bool hip_prim_rope(const vbs_arg_t *args, size_t n_args) {
     return ok;
 }
 
-static bool hip_prim_cache(const vbs_arg_t *args, size_t n_args) {
+static bool slate_prim_cache(const vbs_arg_t *args, size_t n_args) {
     if (n_args != 8) return false;
     uint32_t pos = *(const uint32_t *)args[4].value;
     uint32_t layer = *(const uint32_t *)args[5].value;
@@ -844,7 +853,7 @@ static bool hip_prim_cache(const vbs_arg_t *args, size_t n_args) {
     return ok;
 }
 
-static bool hip_prim_attention(const vbs_arg_t *args, size_t n_args) {
+static bool slate_prim_attention(const vbs_arg_t *args, size_t n_args) {
     if (n_args != 11) return false;
     vbs_attn_shape_t sh = vbs_attention_shape(args);
     if (sh.seq_len == 0 || sh.nqh == 0 || sh.nkh == 0 || sh.hd == 0) return false;
@@ -870,7 +879,7 @@ static bool hip_prim_attention(const vbs_arg_t *args, size_t n_args) {
     return ok;
 }
 
-static bool hip_prim_silu(const vbs_arg_t *args, size_t n_args) {
+static bool slate_prim_silu(const vbs_arg_t *args, size_t n_args) {
     if (n_args != 4) return false;
     uint32_t n = *(const uint32_t *)args[3].value;
     float *gate = (float *)dev_to_host_bytes((void *)args[0].value, 0,
@@ -886,7 +895,7 @@ static bool hip_prim_silu(const vbs_arg_t *args, size_t n_args) {
     return ok;
 }
 
-static bool hip_prim_add(const vbs_arg_t *args, size_t n_args) {
+static bool slate_prim_add(const vbs_arg_t *args, size_t n_args) {
     if (n_args != 4) return false;
     uint32_t n = *(const uint32_t *)args[3].value;
     float *a = (float *)dev_to_host_bytes((void *)args[0].value, 0,
@@ -902,53 +911,53 @@ static bool hip_prim_add(const vbs_arg_t *args, size_t n_args) {
     return ok;
 }
 
-static bool hip_dispatch_primitive(vbs_device_t *dev, void *pipeline,
+static bool slate_dispatch_primitive(vbs_device_t *dev, void *pipeline,
                                    const vbs_arg_t *args, size_t n_args,
                                    size_t grid_x, size_t block_x) {
     (void)dev; (void)grid_x; (void)block_x;
     vbs_host_prim_pipeline_t *pp = (vbs_host_prim_pipeline_t *)pipeline;
     if (!pp || !args) return false;
     switch (pp->base.kind) {
-        case VBS_OP_EMBEDDING:  return hip_prim_embed(pp, args, n_args);
-        case VBS_OP_NORMALIZE:  return hip_prim_norm(args, n_args);
-        case VBS_OP_ROTARY:     return hip_prim_rope(args, n_args);
-        case VBS_OP_CACHE:      return hip_prim_cache(args, n_args);
-        case VBS_OP_ATTENTION:  return hip_prim_attention(args, n_args);
-        case VBS_OP_ACTIVATION: return hip_prim_silu(args, n_args);
-        case VBS_OP_ELEMENTWISE: return hip_prim_add(args, n_args);
+        case VBS_OP_EMBEDDING:  return slate_prim_embed(pp, args, n_args);
+        case VBS_OP_NORMALIZE:  return slate_prim_norm(args, n_args);
+        case VBS_OP_ROTARY:     return slate_prim_rope(args, n_args);
+        case VBS_OP_CACHE:      return slate_prim_cache(args, n_args);
+        case VBS_OP_ATTENTION:  return slate_prim_attention(args, n_args);
+        case VBS_OP_ACTIVATION: return slate_prim_silu(args, n_args);
+        case VBS_OP_ELEMENTWISE: return slate_prim_add(args, n_args);
         default: return false;
     }
 }
 
-static void hip_synchronize(vbs_device_t *dev) {
+static void slate_synchronize(vbs_device_t *dev) {
     (void)dev;
-    g_hip.hipCtxSynchronize();
+    g_slate.ctx_synchronize();
 }
 
-const vbs_backend_ops_t g_vbs_hip_backend = {
-    .init = hip_init,
-    .get_device_count = hip_get_device_count,
-    .get_device = hip_get_device,
-    .alloc_buffer = hip_alloc_buffer,
-    .free_buffer = hip_free_buffer,
-    .copy_to_device = hip_copy_to_device,
-    .copy_to_host = hip_copy_to_host,
-    .compile_linear_pipeline = hip_compile_linear_pipeline,
-    .compile_embed_pipeline = hip_compile_embed_pipeline,
-    .compile_primitive_pipeline = hip_compile_primitive_pipeline,
-    .dispatch_linear_tile = hip_dispatch_linear_tile,
-    .dispatch_primitive = hip_dispatch_primitive,
-    .synchronize_device = hip_synchronize,
+const vbs_backend_ops_t g_vbs_slate_backend = {
+    .init = slate_init,
+    .get_device_count = slate_get_device_count,
+    .get_device = slate_get_device,
+    .alloc_buffer = slate_alloc_buffer,
+    .free_buffer = slate_free_buffer,
+    .copy_to_device = slate_copy_to_device,
+    .copy_to_host = slate_copy_to_host,
+    .compile_linear_pipeline = slate_compile_linear_pipeline,
+    .compile_embed_pipeline = slate_compile_embed_pipeline,
+    .compile_primitive_pipeline = slate_compile_primitive_pipeline,
+    .dispatch_linear_tile = slate_dispatch_linear_tile,
+    .dispatch_primitive = slate_dispatch_primitive,
+    .synchronize_device = slate_synchronize,
     .launch_persistent_kernel = NULL,
 };
 
 /* =============================================================================
- * Section 3 — Metal driver adapter (Darwin only)
- * Loads the Metal framework at runtime via the Objective-C runtime;
+ * Section 3 — Onyx driver adapter (Darwin only)
+ * Loads the Apple GPU framework at runtime via the Objective-C runtime;
  * a single command stream stays open across a whole forward pass.
  * ========================================================================== */
 
-#if defined(VBS_ENABLE_METAL) && VBS_ENABLE_METAL
+#if defined(VBS_ENABLE_ONYX) && VBS_ENABLE_ONYX
 
 #include <dlfcn.h>
 #include <objc/runtime.h>
@@ -966,12 +975,12 @@ typedef struct {
     NSUInteger width;
     NSUInteger height;
     NSUInteger depth;
-} MTLSize;
+} onyx_size_t;
 
-static vbs_device_t g_metal_device;
-static id g_mtl_device_handle = nil;
-static id g_mtl_queue_handle = nil;
-static id g_mtl_library = nil;
+static vbs_device_t g_onyx_device;
+static id g_onyx_device_handle = nil;
+static id g_onyx_queue_handle = nil;
+static id g_onyx_library = nil;
 
 /* Single command-stream state (James): one command buffer + one
  * compute encoder stay open across a whole forward pass; dispatches
@@ -983,15 +992,15 @@ static id g_mtl_library = nil;
 static id g_active_cmd_buffer = nil;
 static id g_active_encoder = nil;
 
-static id metal_active_encoder(void) {
+static id onyx_active_encoder(void) {
     if (g_active_encoder == nil) {
-        g_active_cmd_buffer = ((id (*)(id, SEL))objc_msgSend)(g_mtl_queue_handle, sel_registerName("commandBuffer"));
+        g_active_cmd_buffer = ((id (*)(id, SEL))objc_msgSend)(g_onyx_queue_handle, sel_registerName("commandBuffer"));
         g_active_encoder = ((id (*)(id, SEL))objc_msgSend)(g_active_cmd_buffer, sel_registerName("computeCommandEncoder"));
     }
     return g_active_encoder;
 }
 
-static void metal_flush_stream(void) {
+static void onyx_flush_stream(void) {
     if (g_active_encoder != nil) {
         ((void (*)(id, SEL))objc_msgSend)(g_active_encoder, sel_registerName("endEncoding"));
         ((void (*)(id, SEL))objc_msgSend)(g_active_cmd_buffer, sel_registerName("commit"));
@@ -1005,7 +1014,7 @@ static void metal_flush_stream(void) {
  * (primitives). Buffer indices and kernel names are the interface
  * the C dispatch code calls by name; the math mirrors the GLSL
  * kernels and the host math. */
-static const char *g_metal_shader_source =
+static const char *g_onyx_shader_source =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
 "struct q80 { half d; char q[32]; };\n"
@@ -1198,31 +1207,31 @@ static const char *g_metal_shader_source =
 "    if (i < n) y[i] = a[i] + b[i];\n"
 "}\n";
 
-static bool metal_init(void) {
-    typedef id (*MTLCreateSystemDefaultDeviceFn)(void);
+static bool onyx_init(void) {
+    typedef id (*onyx_create_device_fn)(void);
     void *sym = dlsym(RTLD_DEFAULT, "MTLCreateSystemDefaultDevice");
     if (!sym) return false;
 
-    g_mtl_device_handle = ((MTLCreateSystemDefaultDeviceFn)sym)();
-    if (!g_mtl_device_handle) return false;
+    g_onyx_device_handle = ((onyx_create_device_fn)sym)();
+    if (!g_onyx_device_handle) return false;
 
-    id name_str = ((id (*)(id, SEL))objc_msgSend)(g_mtl_device_handle, sel_registerName("name"));
+    id name_str = ((id (*)(id, SEL))objc_msgSend)(g_onyx_device_handle, sel_registerName("name"));
     const char *cstr = ((const char * (*)(id, SEL))objc_msgSend)(name_str, sel_registerName("UTF8String"));
-    snprintf(g_metal_device.name, sizeof(g_metal_device.name), "%s", cstr ? cstr : "Apple Metal GPU");
+    snprintf(g_onyx_device.name, sizeof(g_onyx_device.name), "%s", cstr ? cstr : "Apple GPU (Onyx)");
 
-    g_metal_device.type = VBS_BACKEND_METAL;
-    g_metal_device.max_working_set_bytes = ((unsigned long long (*)(id, SEL))objc_msgSend)(g_mtl_device_handle, sel_registerName("recommendedMaxWorkingSetSize"));
-    g_metal_device.max_buffer_bytes = ((unsigned long long (*)(id, SEL))objc_msgSend)(g_mtl_device_handle, sel_registerName("maxBufferLength"));
-    g_metal_device.internal_handle = g_mtl_device_handle;
+    g_onyx_device.type = VBS_BACKEND_ONYX;
+    g_onyx_device.max_working_set_bytes = ((unsigned long long (*)(id, SEL))objc_msgSend)(g_onyx_device_handle, sel_registerName("recommendedMaxWorkingSetSize"));
+    g_onyx_device.max_buffer_bytes = ((unsigned long long (*)(id, SEL))objc_msgSend)(g_onyx_device_handle, sel_registerName("maxBufferLength"));
+    g_onyx_device.internal_handle = g_onyx_device_handle;
 
-    g_mtl_queue_handle = ((id (*)(id, SEL))objc_msgSend)(g_mtl_device_handle, sel_registerName("newCommandQueue"));
+    g_onyx_queue_handle = ((id (*)(id, SEL))objc_msgSend)(g_onyx_device_handle, sel_registerName("newCommandQueue"));
 
     Class ns_string_cls = objc_getClass("NSString");
-    id ns_src = ((id (*)(id, SEL, const char *))objc_msgSend)((id)ns_string_cls, sel_registerName("stringWithUTF8String:"), g_metal_shader_source);
+    id ns_src = ((id (*)(id, SEL, const char *))objc_msgSend)((id)ns_string_cls, sel_registerName("stringWithUTF8String:"), g_onyx_shader_source);
     id err = nil;
-    g_mtl_library = ((id (*)(id, SEL, id, id, id *))objc_msgSend)(g_mtl_device_handle, sel_registerName("newLibraryWithSource:options:error:"), ns_src, nil, &err);
+    g_onyx_library = ((id (*)(id, SEL, id, id, id *))objc_msgSend)(g_onyx_device_handle, sel_registerName("newLibraryWithSource:options:error:"), ns_src, nil, &err);
 
-    if (g_mtl_library == nil) {
+    if (g_onyx_library == nil) {
         if (err) {
             id d = ((id (*)(id, SEL))objc_msgSend)(err, sel_registerName("localizedDescription"));
             const char *es = ((const char * (*)(id, SEL))objc_msgSend)(d, sel_registerName("UTF8String"));
@@ -1231,13 +1240,13 @@ static bool metal_init(void) {
             fprintf(stderr, "MSLERR: no error object");
         }
     }
-    return (g_mtl_library != nil);
+    return (g_onyx_library != nil);
 }
 
-static size_t metal_get_device_count(void) { return g_mtl_device_handle ? 1 : 0; }
-static vbs_device_t *metal_get_device(size_t i) { (void)i; return &g_metal_device; }
+static size_t onyx_get_device_count(void) { return g_onyx_device_handle ? 1 : 0; }
+static vbs_device_t *onyx_get_device(size_t i) { (void)i; return &g_onyx_device; }
 
-static vbs_buffer_t *metal_alloc_buffer(vbs_device_t *dev, size_t bytes, bool shared) {
+static vbs_buffer_t *onyx_alloc_buffer(vbs_device_t *dev, size_t bytes, bool shared) {
     NSUInteger options = shared ? (0x0000UL) : (0x0020UL);
     id buf_handle = ((id (*)(id, SEL, NSUInteger, NSUInteger))objc_msgSend)(
         dev->internal_handle, sel_registerName("newBufferWithLength:options:"), (NSUInteger)bytes, options
@@ -1258,7 +1267,7 @@ static vbs_buffer_t *metal_alloc_buffer(vbs_device_t *dev, size_t bytes, bool sh
     return buf;
 }
 
-static void metal_free_buffer(vbs_buffer_t *buf) {
+static void onyx_free_buffer(vbs_buffer_t *buf) {
     if (!buf) return;
     if (buf->internal_handle) {
         ((void (*)(id, SEL))objc_msgSend)(buf->internal_handle, sel_registerName("release"));
@@ -1266,10 +1275,10 @@ static void metal_free_buffer(vbs_buffer_t *buf) {
     free(buf);
 }
 
-/* Copy `bytes` from one Metal buffer to another via a one-shot blit
+/* Copy `bytes` from one Onyx buffer to another via a one-shot blit
  * command buffer, committed and waited. */
-static void metal_blit_copy(id src_buf, id dst_buf, size_t bytes) {
-    id cb = ((id (*)(id, SEL))objc_msgSend)(g_mtl_queue_handle, sel_registerName("commandBuffer"));
+static void onyx_blit_copy(id src_buf, id dst_buf, size_t bytes) {
+    id cb = ((id (*)(id, SEL))objc_msgSend)(g_onyx_queue_handle, sel_registerName("commandBuffer"));
     id blit = ((id (*)(id, SEL))objc_msgSend)(cb, sel_registerName("blitCommandEncoder"));
     ((void (*)(id, SEL, id, NSUInteger, id, NSUInteger, NSUInteger))objc_msgSend)(
         blit, sel_registerName("copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:"),
@@ -1280,8 +1289,8 @@ static void metal_blit_copy(id src_buf, id dst_buf, size_t bytes) {
     ((void (*)(id, SEL))objc_msgSend)(cb, sel_registerName("waitUntilCompleted"));
 }
 
-static bool metal_copy_to_device(vbs_buffer_t *dst, const void *src, size_t bytes) {
-    metal_flush_stream();
+static bool onyx_copy_to_device(vbs_buffer_t *dst, const void *src, size_t bytes) {
+    onyx_flush_stream();
     if (dst->host_ptr) {
         memcpy(dst->host_ptr, src, bytes);
         return true;
@@ -1290,15 +1299,15 @@ static bool metal_copy_to_device(vbs_buffer_t *dst, const void *src, size_t byte
     id stage = ((id (*)(id, SEL, const void *, NSUInteger, NSUInteger))objc_msgSend)(
         dst->device->internal_handle, sel_registerName("newBufferWithBytes:length:options:"), src, (NSUInteger)bytes, (NSUInteger)0
     );
-    metal_blit_copy(stage, dst->internal_handle, bytes);
+    onyx_blit_copy(stage, dst->internal_handle, bytes);
     ((void (*)(id, SEL))objc_msgSend)(stage, sel_registerName("release"));
     return true;
 }
 
-static bool metal_copy_to_host(void *dst, const vbs_buffer_t *src, size_t bytes) {
+static bool onyx_copy_to_host(void *dst, const vbs_buffer_t *src, size_t bytes) {
     /* Reading back commits and waits on the open stream exactly once --
      * this is the single synchronization point at the end of a token. */
-    metal_flush_stream();
+    onyx_flush_stream();
     if (src->host_ptr) {
         memcpy(dst, src->host_ptr, bytes);
         return true;
@@ -1307,7 +1316,7 @@ static bool metal_copy_to_host(void *dst, const vbs_buffer_t *src, size_t bytes)
     id stage = ((id (*)(id, SEL, NSUInteger, NSUInteger))objc_msgSend)(
         src->device->internal_handle, sel_registerName("newBufferWithLength:options:"), (NSUInteger)bytes, (NSUInteger)0
     );
-    metal_blit_copy(src->internal_handle, stage, bytes);
+    onyx_blit_copy(src->internal_handle, stage, bytes);
     void *stage_contents = ((void * (*)(id, SEL))objc_msgSend)(stage, sel_registerName("contents"));
     memcpy(dst, stage_contents, bytes);
     ((void (*)(id, SEL))objc_msgSend)(stage, sel_registerName("release"));
@@ -1317,24 +1326,24 @@ static bool metal_copy_to_host(void *dst, const vbs_buffer_t *src, size_t bytes)
 /* Look a function up in the library and build its compute pipeline
  * state. On a missing function, reports `not_found_fmt` (with the
  * name) and returns nil; a nil pipeline state is returned as-is. */
-static id metal_make_pso(const char *fn_name, char *err_buf, size_t err_cap,
+static id onyx_make_pso(const char *fn_name, char *err_buf, size_t err_cap,
                          const char *not_found_fmt) {
     Class ns_string_cls = objc_getClass("NSString");
     id ns_fn = ((id (*)(id, SEL, const char *))objc_msgSend)((id)ns_string_cls, sel_registerName("stringWithUTF8String:"), fn_name);
-    id fn = ((id (*)(id, SEL, id))objc_msgSend)(g_mtl_library, sel_registerName("newFunctionWithName:"), ns_fn);
+    id fn = ((id (*)(id, SEL, id))objc_msgSend)(g_onyx_library, sel_registerName("newFunctionWithName:"), ns_fn);
     if (!fn) {
         snprintf(err_buf, err_cap, not_found_fmt, fn_name);
         return nil;
     }
     id err = nil;
     id pso = ((id (*)(id, SEL, id, id *))objc_msgSend)(
-        g_mtl_device_handle, sel_registerName("newComputePipelineStateWithFunction:error:"), fn, &err
+        g_onyx_device_handle, sel_registerName("newComputePipelineStateWithFunction:error:"), fn, &err
     );
     ((void (*)(id, SEL))objc_msgSend)(fn, sel_registerName("release"));
     return pso;
 }
 
-static vbs_prim_pipeline_t *metal_wrap_prim(id pso, vbs_op_kind_t kind) {
+static vbs_prim_pipeline_t *onyx_wrap_prim(id pso, vbs_op_kind_t kind) {
     if (!pso) return NULL;
     vbs_prim_pipeline_t *pp = (vbs_prim_pipeline_t *)malloc(sizeof(vbs_prim_pipeline_t));
     if (!pp) return NULL;
@@ -1344,62 +1353,62 @@ static vbs_prim_pipeline_t *metal_wrap_prim(id pso, vbs_op_kind_t kind) {
 }
 
 /* Kernel names come from the shared registry at the top of this
- * file. Metal's fallbacks below only trigger for types or kinds
+ * file. Onyx's fallbacks below only trigger for types or kinds
  * missing from the shared tables. */
 
-static void *metal_compile_linear_pipeline(vbs_device_t *dev, vbs_model_type_t type, char *err_buf, size_t err_cap) {
+static void *onyx_compile_linear_pipeline(vbs_device_t *dev, vbs_model_type_t type, char *err_buf, size_t err_cap) {
     (void)dev;
     const char *fn_name = vbs_kernel_for_type(k_vbs_linear_kernels,
                                               sizeof(k_vbs_linear_kernels) / sizeof(k_vbs_linear_kernels[0]),
                                               type);
     if (!fn_name) fn_name = "matvec_f32";
-    return metal_make_pso(fn_name, err_buf, err_cap, "Metal function %s not found");
+    return onyx_make_pso(fn_name, err_buf, err_cap, "Onyx function %s not found");
 }
 
-static void *metal_compile_embed_pipeline(vbs_device_t *dev, vbs_model_type_t type, char *err_buf, size_t err_cap) {
+static void *onyx_compile_embed_pipeline(vbs_device_t *dev, vbs_model_type_t type, char *err_buf, size_t err_cap) {
     (void)dev;
     const char *fn_name = vbs_kernel_for_type(k_vbs_embed_kernels,
                                               sizeof(k_vbs_embed_kernels) / sizeof(k_vbs_embed_kernels[0]),
                                               type);
     if (!fn_name) {
         if (type != VBS_MODEL_TYPE_F32) {
-            snprintf(err_buf, err_cap, "Metal has no embedding kernel for type %d", (int)type);
+            snprintf(err_buf, err_cap, "Onyx has no embedding kernel for type %d", (int)type);
             return NULL;
         }
         fn_name = "embedding_lookup";
     }
-    id pso = metal_make_pso(fn_name, err_buf, err_cap, "Metal embedding function %s not found");
-    return metal_wrap_prim(pso, VBS_OP_EMBEDDING);
+    id pso = onyx_make_pso(fn_name, err_buf, err_cap, "Onyx embedding function %s not found");
+    return onyx_wrap_prim(pso, VBS_OP_EMBEDDING);
 }
 
-static void *metal_compile_primitive_pipeline(vbs_device_t *dev, vbs_op_kind_t kind, char *err_buf, size_t err_cap) {
+static void *onyx_compile_primitive_pipeline(vbs_device_t *dev, vbs_op_kind_t kind, char *err_buf, size_t err_cap) {
     (void)dev;
     const char *fn_name = vbs_kernel_for_kind(k_vbs_prim_kernels,
                                               sizeof(k_vbs_prim_kernels) / sizeof(k_vbs_prim_kernels[0]),
                                               kind);
     if (!fn_name) fn_name = "rms_norm";
-    id pso = metal_make_pso(fn_name, err_buf, err_cap, "Metal primitive %s not found");
-    return metal_wrap_prim(pso, kind);
+    id pso = onyx_make_pso(fn_name, err_buf, err_cap, "Onyx primitive %s not found");
+    return onyx_wrap_prim(pso, kind);
 }
 
-static void metal_set_buffer(id enc, id buf, NSUInteger idx) {
+static void onyx_set_buffer(id enc, id buf, NSUInteger idx) {
     ((void (*)(id, SEL, id, NSUInteger, NSUInteger))objc_msgSend)(
         enc, sel_registerName("setBuffer:offset:atIndex:"), buf, (NSUInteger)0, idx);
 }
 
-static void metal_set_bytes(id enc, const void *ptr, size_t len, NSUInteger idx) {
+static void onyx_set_bytes(id enc, const void *ptr, size_t len, NSUInteger idx) {
     ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))objc_msgSend)(
         enc, sel_registerName("setBytes:length:atIndex:"), ptr, (NSUInteger)len, idx);
 }
 
-static void metal_dispatch_threads(id enc, NSUInteger total, NSUInteger tg) {
-    MTLSize gridSize = { total, 1, 1 };
-    MTLSize tgSize = { tg, 1, 1 };
-    ((void (*)(id, SEL, MTLSize, MTLSize))objc_msgSend)(
+static void onyx_dispatch_threads(id enc, NSUInteger total, NSUInteger tg) {
+    onyx_size_t gridSize = { total, 1, 1 };
+    onyx_size_t tgSize = { tg, 1, 1 };
+    ((void (*)(id, SEL, onyx_size_t, onyx_size_t))objc_msgSend)(
         enc, sel_registerName("dispatchThreads:threadsPerThreadgroup:"), gridSize, tgSize);
 }
 
-static bool metal_dispatch_linear_tile(
+static bool onyx_dispatch_linear_tile(
     vbs_device_t *dev, void *pipeline,
     vbs_buffer_t *wp, vbs_buffer_t *ws, size_t copied,
     vbs_buffer_t *in, vbs_buffer_t *out,
@@ -1407,19 +1416,19 @@ static bool metal_dispatch_linear_tile(
     bool acc
 ) {
     (void)dev; (void)ws; (void)copied; (void)col_off; (void)row_off; (void)acc;
-    id enc = metal_active_encoder();
+    id enc = onyx_active_encoder();
 
     ((void (*)(id, SEL, id))objc_msgSend)(enc, sel_registerName("setComputePipelineState:"), (id)pipeline);
-    metal_set_buffer(enc, wp->internal_handle, 0);
-    metal_set_buffer(enc, in->internal_handle, 1);
-    metal_set_buffer(enc, out->internal_handle, 2);
-    metal_set_bytes(enc, &cols, sizeof(uint32_t), 3);
-    metal_set_bytes(enc, &rows, sizeof(uint32_t), 4);
-    metal_dispatch_threads(enc, (NSUInteger)rows, (NSUInteger)(rows < 64 ? rows : 64));
+    onyx_set_buffer(enc, wp->internal_handle, 0);
+    onyx_set_buffer(enc, in->internal_handle, 1);
+    onyx_set_buffer(enc, out->internal_handle, 2);
+    onyx_set_bytes(enc, &cols, sizeof(uint32_t), 3);
+    onyx_set_bytes(enc, &rows, sizeof(uint32_t), 4);
+    onyx_dispatch_threads(enc, (NSUInteger)rows, (NSUInteger)(rows < 64 ? rows : 64));
     return true;
 }
 
-static bool metal_dispatch_primitive(
+static bool onyx_dispatch_primitive(
     vbs_device_t *dev, void *pipeline,
     const vbs_arg_t *args, size_t n_args,
     size_t grid_x, size_t block_x
@@ -1429,47 +1438,47 @@ static bool metal_dispatch_primitive(
      * persistent cached stream, so opening it before the pipeline
      * check is harmless — an invalid pipeline just returns with
      * the stream still open for the next dispatch. */
-    id enc = metal_active_encoder();
+    id enc = onyx_active_encoder();
     vbs_prim_pipeline_t *pp = vbs_prim_pipeline_checked(pipeline);
     if (!pp) return false;
 
     ((void (*)(id, SEL, id))objc_msgSend)(enc, sel_registerName("setComputePipelineState:"), (id)pp->native);
     for (size_t i = 0; i < n_args; i++) {
         if (args[i].tag == VBS_ARG_BUFFER) {
-            metal_set_buffer(enc, (id)args[i].value, (NSUInteger)i);
+            onyx_set_buffer(enc, (id)args[i].value, (NSUInteger)i);
         } else {
             /* Scalars go as inline bytes, per the convention in
              * vbs_backend.h — binding a host pointer as a buffer
              * was the bug this replaces. */
-            metal_set_bytes(enc, args[i].value, args[i].size, (NSUInteger)i);
+            onyx_set_bytes(enc, args[i].value, args[i].size, (NSUInteger)i);
         }
     }
 
-    /* (grid_x, block_x) follow the CUDA blocks x threads convention
-     * used by the bridge; Metal dispatches a total thread count. */
-    metal_dispatch_threads(enc, (NSUInteger)(grid_x * block_x), (NSUInteger)block_x);
+    /* (grid_x, block_x) follow the Flint blocks-x-threads convention
+     * used by the bridge; Onyx dispatches a total thread count. */
+    onyx_dispatch_threads(enc, (NSUInteger)(grid_x * block_x), (NSUInteger)block_x);
     return true;
 }
 
-static void metal_synchronize(vbs_device_t *dev) {
+static void onyx_synchronize(vbs_device_t *dev) {
     (void)dev;
-    metal_flush_stream();
+    onyx_flush_stream();
 }
 
-const vbs_backend_ops_t g_vbs_metal_backend = {
-    .init = metal_init,
-    .get_device_count = metal_get_device_count,
-    .get_device = metal_get_device,
-    .alloc_buffer = metal_alloc_buffer,
-    .free_buffer = metal_free_buffer,
-    .copy_to_device = metal_copy_to_device,
-    .copy_to_host = metal_copy_to_host,
-    .compile_linear_pipeline = metal_compile_linear_pipeline,
-    .compile_embed_pipeline = metal_compile_embed_pipeline,
-    .compile_primitive_pipeline = metal_compile_primitive_pipeline,
-    .dispatch_linear_tile = metal_dispatch_linear_tile,
-    .dispatch_primitive = metal_dispatch_primitive,
-    .synchronize_device = metal_synchronize
+const vbs_backend_ops_t g_vbs_onyx_backend = {
+    .init = onyx_init,
+    .get_device_count = onyx_get_device_count,
+    .get_device = onyx_get_device,
+    .alloc_buffer = onyx_alloc_buffer,
+    .free_buffer = onyx_free_buffer,
+    .copy_to_device = onyx_copy_to_device,
+    .copy_to_host = onyx_copy_to_host,
+    .compile_linear_pipeline = onyx_compile_linear_pipeline,
+    .compile_embed_pipeline = onyx_compile_embed_pipeline,
+    .compile_primitive_pipeline = onyx_compile_primitive_pipeline,
+    .dispatch_linear_tile = onyx_dispatch_linear_tile,
+    .dispatch_primitive = onyx_dispatch_primitive,
+    .synchronize_device = onyx_synchronize
 };
 
 #endif /* VBS_ENABLE_METAL */

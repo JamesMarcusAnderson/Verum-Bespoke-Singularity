@@ -18,7 +18,7 @@
  *     SASS encodings from ptxas/nvdisasm per the spec digest §5.4);
  *     until a kernel exists for an op, compile_*_pipeline returns
  *     NULL with a clear error message, and dispatch_* returns false.
- *     The engine falls through to the Vulkan or CPU backend for
+ *     The engine falls through to the Basalt or CPU backend for
  *     those ops.
  *   - init on a machine with no supported GPU: returns false with a
  *     clear reason, and the engine falls back to CPU.
@@ -215,7 +215,7 @@ static void *native_compile_linear_pipeline(vbs_device_t *dev,
         snprintf(err_buf, err_cap,
                  "native driver: no SASS kernel for linear type %d yet "
                  "(shader production is a separate workstream); "
-                 "use the Vulkan or CPU backend",
+                 "use the Basalt or CPU backend",
                  (int)type);
     return NULL;
 }
@@ -228,7 +228,7 @@ static void *native_compile_embed_pipeline(vbs_device_t *dev,
         snprintf(err_buf, err_cap,
                  "native driver: no SASS kernel for embed type %d yet "
                  "(shader production is a separate workstream); "
-                 "use the Vulkan or CPU backend",
+                 "use the Basalt or CPU backend",
                  (int)type);
     return NULL;
 }
@@ -242,7 +242,7 @@ static void *native_compile_primitive_pipeline(vbs_device_t *dev,
         snprintf(err_buf, err_cap,
                  "native driver: no SASS kernel for %s yet "
                  "(shader production is a separate workstream); "
-                 "use the Vulkan or CPU backend",
+                 "use the Basalt or CPU backend",
                  op_kind_name(kind));
     return NULL;
 }

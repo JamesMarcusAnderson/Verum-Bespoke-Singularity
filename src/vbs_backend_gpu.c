@@ -53,13 +53,17 @@
  *   - HOST_VISIBLE|HOST_COHERENT memory is required; a device without
  *     such a memory type fails init (all desktop drivers provide one).
  *
- * Kept external interface names in this file (the driver speaks them,
- * so the code must too): the driver entry-point strings
- * ("vkCreateInstance", "vkCreateShaderModule", ...) and the loader
+ * This backend's Verum-native name is Basalt (basalt is the original
+ * touchstone stone; this is the universal path every host is assayed
+ * on first). Every identifier here is ours, including the registry
+ * symbol g_vbs_basalt_backend and the VBS_BACKEND_BASALT enumerator.
+ * The only external names left are data the machine resolves: the
+ * driver entry-point strings ("vkCreateInstance",
+ * "vkCreateShaderModule", ...) passed to the loader, and the loader
  * filenames ("libvulkan.so.1", "libvulkan.dylib", "libMoltenVK.dylib",
- * "vulkan-1.dll"). The registry symbol g_vbs_vulkan_backend and the
- * VBS_BACKEND_VULKAN enumerator stay per the originality sweep's
- * deferred items 9–10 (the backend-registry family is James's call).
+ * "vulkan-1.dll"). The Vk* type names are the driver ABI's own
+ * vocabulary — this file declares that ABI by hand to mirror it
+ * exactly, the same status as its entry-point names.
  */
 
 #include "vbs_backend.h"
@@ -537,7 +541,7 @@ static struct {
 
 static char g_gpu_last_error[256] = "not probed yet";
 
-const char *vbs_vulkan_last_error(void) {
+const char *vbs_basalt_last_error(void) {
     return g_gpu_last_error;
 }
 
@@ -600,7 +604,7 @@ static bool gpu_load_loader(void) {
         if (g_gpu.handle) break;
     }
     if (!g_gpu.handle) {
-        gpu_fail("Vulkan loader not found (no libvulkan)");
+        gpu_fail("Basalt loader not found (no libvulkan)");
         return false;
     }
     g_gpu.vkGetInstanceProcAddr = (vbs_gapi_get_instance_proc_addr_fn)
@@ -758,7 +762,7 @@ static bool gpu_init(void) {
     ici.pApplicationInfo = &app;
 
     if (g_gpu.vkCreateInstance(&ici, NULL, &g_gpu.instance) != VBS_GAPI_SUCCESS) {
-        gpu_fail("vkCreateInstance failed (no Vulkan ICD/driver?)");
+        gpu_fail("vkCreateInstance failed (no ICD/driver?)");
         return false;
     }
     if (!gpu_load_instance_fns()) return false;
@@ -766,7 +770,7 @@ static bool gpu_init(void) {
     uint32_t n_devs = 0;
     g_gpu.vkEnumeratePhysicalDevices(g_gpu.instance, &n_devs, NULL);
     if (n_devs == 0) {
-        gpu_fail("no Vulkan physical devices");
+        gpu_fail("no Basalt physical devices");
         return false;
     }
     vbs_gapi_physical_device_t *devs =
@@ -810,7 +814,7 @@ static bool gpu_init(void) {
     }
     free(devs);
     if (best_score < 0) {
-        gpu_fail("no Vulkan device with a compute queue");
+        gpu_fail("no Basalt device with a compute queue");
         return false;
     }
     g_gpu.software_device = (best_props.deviceType == VBS_GAPI_DEVICE_CPU);
@@ -906,9 +910,9 @@ static bool gpu_init(void) {
 
     /* Publish the one device. */
     memset(&g_gpu_devices[0], 0, sizeof(g_gpu_devices[0]));
-    snprintf(g_gpu_devices[0].name, sizeof(g_gpu_devices[0].name), "Vulkan %.100s%s",
+    snprintf(g_gpu_devices[0].name, sizeof(g_gpu_devices[0].name), "Basalt %.100s%s",
              best_props.deviceName, g_gpu.software_device ? " [software]" : "");
-    g_gpu_devices[0].type = VBS_BACKEND_VULKAN;
+    g_gpu_devices[0].type = VBS_BACKEND_BASALT;
     /* Nominal 1 GiB caps: the real bound is host RAM via HOST_VISIBLE
      * memory; precise heap accounting needs per-heap enumeration and
      * is a v2 improvement, not a correctness issue: alloc failures are
@@ -1251,7 +1255,7 @@ static void *gpu_make_pipeline(const char *kernel_name, vbs_op_kind_t kind,
  * into err. Shared by all three compile-pipeline functions. */
 static bool gpu_ensure_ready(char *err, size_t err_size) {
     if (!g_gpu.ready && !gpu_init()) {
-        if (err) snprintf(err, err_size, "Vulkan unavailable: %s", g_gpu_last_error);
+        if (err) snprintf(err, err_size, "Basalt unavailable: %s", g_gpu_last_error);
         return false;
     }
     return true;
@@ -1263,7 +1267,7 @@ static void *gpu_compile_linear_pipeline(vbs_device_t *dev, vbs_model_type_t typ
     if (!gpu_ensure_ready(err, err_size)) return NULL;
     const char *k = gpu_linear_kernel(type);
     if (!k) {
-        if (err) snprintf(err, err_size, "Vulkan: no matvec kernel for type %d", (int)type);
+        if (err) snprintf(err, err_size, "Basalt: no matvec kernel for type %d", (int)type);
         return NULL;
     }
     return gpu_make_pipeline(k, VBS_OP_LINEAR, type, err, err_size);
@@ -1275,7 +1279,7 @@ static void *gpu_compile_embed_pipeline(vbs_device_t *dev, vbs_model_type_t type
     if (!gpu_ensure_ready(err, err_size)) return NULL;
     const char *k = gpu_embed_kernel(type);
     if (!k) {
-        if (err) snprintf(err, err_size, "Vulkan: no embed kernel for type %d", (int)type);
+        if (err) snprintf(err, err_size, "Basalt: no embed kernel for type %d", (int)type);
         return NULL;
     }
     return gpu_make_pipeline(k, VBS_OP_EMBEDDING, type, err, err_size);
@@ -1286,12 +1290,12 @@ static void *gpu_compile_primitive_pipeline(vbs_device_t *dev, vbs_op_kind_t kin
     (void)dev;
     if (!gpu_ensure_ready(err, err_size)) return NULL;
     if (kind == VBS_OP_LINEAR) {
-        if (err) snprintf(err, err_size, "Vulkan: use compile_linear_pipeline for LINEAR");
+        if (err) snprintf(err, err_size, "Basalt: use compile_linear_pipeline for LINEAR");
         return NULL;
     }
     const char *k = gpu_prim_kernel(kind);
     if (!k) {
-        if (err) snprintf(err, err_size, "Vulkan: no kernel for op kind %d", (int)kind);
+        if (err) snprintf(err, err_size, "Basalt: no kernel for op kind %d", (int)kind);
         return NULL;
     }
     return gpu_make_pipeline(k, kind, VBS_MODEL_TYPE_F32, err, err_size);
@@ -1299,7 +1303,7 @@ static void *gpu_compile_primitive_pipeline(vbs_device_t *dev, vbs_op_kind_t kin
 
 /* NOTE: the ops table has no free_pipeline slot — pipelines are
  * process-lifetime objects in the engine, so GPU handles are
- * intentionally not destroyed (same as CUDA/Metal). */
+ * intentionally not destroyed (same as Flint/Onyx). */
 
 /* ================================================================== */
 /* Dispatch                                                           */
@@ -1416,7 +1420,7 @@ static bool gpu_dispatch_primitive(vbs_device_t *dev, void *pipeline,
     (void)dev;
     vbs_gpu_pipeline_wrap_t *w = (vbs_gpu_pipeline_wrap_t *)pipeline;
     if (!w || !w->pipeline) return false;
-    /* NOTE: grid_x / block_x are CUDA launch hints from the bridge and
+    /* NOTE: grid_x / block_x are Flint-style launch hints from the bridge and
      * are intentionally IGNORED: workgroup counts come from the
      * problem size and each kernel's fixed local size. */
     (void)grid_x;
@@ -1504,7 +1508,7 @@ static bool gpu_dispatch_primitive(vbs_device_t *dev, void *pipeline,
         if (off + (uint64_t)sh.seq_len * sh.nkh * sh.hd > 0xFFFFFFFFull) return false;
         /* Kernel push layout: seq_len, n_q_heads, n_kv_heads, head_dim,
          * scale, cache_off — the layer slice is folded into cache_off
-         * (f16 elements), exactly as the CUDA backend folds it into its
+         * (f16 elements), exactly as the Flint backend folds it into its
          * cache pointers. */
         struct {
             uint32_t seq_len, n_q_heads, n_kv_heads, head_dim;
@@ -1573,7 +1577,7 @@ int vbs_gpu_compile_kernel_source(const char *source, size_t source_len,
 /* Ops table (registry symbol kept per sweep item 9)                  */
 /* ================================================================== */
 
-const vbs_backend_ops_t g_vbs_vulkan_backend = {
+const vbs_backend_ops_t g_vbs_basalt_backend = {
     .init = gpu_init,
     .get_device_count = gpu_get_device_count,
     .get_device = gpu_get_device,

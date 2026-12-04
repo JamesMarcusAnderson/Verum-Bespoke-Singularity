@@ -7,8 +7,8 @@
  *
  * Targets:
  *   native  — machine code for the host CPU (x86_64 / aarch64)
- *   PTX     — text for the CUDA-style driver path
- *   MSL     — text for the Metal-style driver path
+ *   PTX     — text for the Flint driver path
+ *   MSL     — text for the Onyx driver path
  *   kernel  — binary GPU kernel module (SPIR-V format)
  *   GCN     — binary words for the AMD ISA path
  */
@@ -77,7 +77,7 @@ int vbs_compile(const char *src, size_t src_len,
     return -1;
 }
 
-/* Compile C11 source to PTX text for the CUDA-style dispatch path. */
+/* Compile C11 source to PTX text for the Flint dispatch path. */
 int vbs_compile_to_ptx(const char *src, size_t src_len,
                        char *ptx_out, size_t ptx_sz,
                        char *err_out, size_t err_sz) {
@@ -88,7 +88,7 @@ int vbs_compile_to_ptx(const char *src, size_t src_len,
     return rc;
 }
 
-/* Compile C11 source to MSL text for the Metal-style dispatch path. */
+/* Compile C11 source to MSL text for the Onyx dispatch path. */
 int vbs_compile_to_msl(const char *src, size_t src_len,
                        char *msl_out, size_t msl_sz,
                        char *err_out, size_t err_sz) {

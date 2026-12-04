@@ -1,7 +1,7 @@
 /* emit_vendors.c
  * Verum-Bespoke-Singularity — vendor GPU code emitters + validators.
  *
- * One file, three vendor targets: PTX (CUDA), MSL (Metal), GCN (AMD).
+ * One file, three vendor targets: PTX (Flint), MSL (Onyx), GCN (AMD).
  * Each emitter turns an ast_function_t into that target's code; each
  * validator runs a lightweight structural check on the emitted
  * output. The kernel-IR emitter/validator live in
@@ -24,9 +24,9 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Section 1 — PTX text emitter (CUDA).
+/* Section 1 — PTX text emitter (Flint).
  * Emits PTX 7.0 text from an ast_function_t. The PTX string is
- * handed to the CUDA driver via cuModuleLoadDataEx() in
+ * handed to the Flint-path driver via cuModuleLoadDataEx() in
  * vbs_gpu_vendors.c — no nvcc, no cicc, no fatbin. Target: sm_80
  * (Ampere) — works on any sm_70+ (Volta/Turing/Ampere/Ada).
  *
@@ -239,7 +239,7 @@ int ptx_emit_function(const ast_function_t *fn, char *out, size_t out_sz) {
 
 /* Section 2 — PTX text validator.
  * Lightweight structural check on the PTX text produced by
- * Section 1. Does NOT require ptxas or any CUDA SDK — pure C11,
+ * Section 1. Does NOT require ptxas or any GPU SDK — pure C11,
  * offline. Checks: magic header (.version + .target +
  * .address_size), at least one .entry, balanced braces, ret; in
  * each entry body, no malformed register names.
@@ -311,7 +311,7 @@ int ptx_validate(const char *ptx, size_t len, char *err, size_t err_sz) {
     return 0;
 }
 
-/* Section 3 — MSL text emitter (Metal).
+/* Section 3 — MSL text emitter (Onyx).
  * Emits Metal Shading Language source from an ast_function_t. The
  * MSL string is handed to MTLDevice
  * newLibraryWithSource:options:error: in vbs_gpu_vendors.c — no
@@ -333,7 +333,7 @@ static const char *msl_type(ast_type_t t) {
         case AST_TY_VOID:   return "void";
         case AST_TY_INT:    return "int";
         case AST_TY_FLOAT:  return "float";
-        case AST_TY_DOUBLE: return "float"; /* Metal has no double by default */
+        case AST_TY_DOUBLE: return "float"; /* MSL has no double by default */
         case AST_TY_CHAR:   return "char";
         case AST_TY_SIZE_T: return "uint";
         default:            return "int";

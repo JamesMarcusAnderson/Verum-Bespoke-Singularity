@@ -274,7 +274,7 @@ static void rms_norm(vbs_cpu_model_t *m, const vbs_tensor_t *weight, const float
 }
 
 /* RoPE uses vbs_host_rope() from vbs_host_math.h (the single
- * canonical copy, shared with the CPU/HIP backends). head_dim is
+ * canonical copy, shared with the CPU/Slate backends). head_dim is
  * always even in a real model, so its i+1 < head_dim bound
  * behaves identically. */
 

@@ -1,11 +1,11 @@
 /* vbs_host_math.h — shared host-side reference math for the CPU
- * fallback backend and the host-staged HIP backend.
+ * fallback backend and the host-staged Slate backend.
  *
  * Every function here is the CORRECT reference implementation of
- * the op the GPU kernels perform (same formulas as the CUDA PTX
+ * the op the GPU kernels perform (same formulas as the Flint PTX
  * kernels in kernels/vendor_kernels.ptx.h and the GLSL kernels in
  * kernels/gpu/). The CPU backend calls these directly on host
- * memory; the HIP backend stages device buffers through them.
+ * memory; the Slate backend stages device buffers through them.
  *
  * Static functions in a header (same pattern as
  * include/vbs_sha256.h): each including translation unit gets its
@@ -101,7 +101,7 @@ static inline bool vbs_host_dequant_row(const uint8_t *packed,
     }
     if (type == VBS_MODEL_TYPE_LNS8) {
         /* Block (36 B): 32 x u8 log-values, f32 scale at byte 32;
-         * value = 2^q * scale (same as the CUDA matvec_lns8 kernel). */
+         * value = 2^q * scale (same as the Flint matvec_lns8 kernel). */
         for (uint32_t b = 0; b < cols / 32; b++) {
             const uint8_t *blk = packed + (size_t)b * 36;
             float scale;
@@ -129,7 +129,7 @@ static inline bool vbs_host_embed_row(const uint8_t *w, vbs_model_type_t type,
 }
 
 /* Store f32 K/V into the f16 caches at (layer, pos). Layout
- * matches the CUDA kv_cache_store kernel: index
+ * matches the Flint kv_cache_store kernel: index
  * (layer*max_ctx + pos)*kv_dim + i. */
 static inline void vbs_host_cache_store(const float *k, const float *v,
                                         uint16_t *kc, uint16_t *vc,
@@ -156,7 +156,7 @@ static inline double dot_f32_f16(const float *q, const uint16_t *k, uint32_t n) 
  * q: f32 [n_q_heads * head_dim]; kc/vc: f16 caches (full buffers,
  * the layer slice offset is folded here from layer/max_ctx); out:
  * f32. Causal by construction: only positions 0..seq_len-1 are
- * attended. Mirrors the CUDA attention_gqa kernel (online
+ * attended. Mirrors the Flint attention_gqa kernel (online
  * softmax, per-head kv head = q_head / group size, scale applied
  * to the score). */
 
@@ -281,15 +281,15 @@ static inline bool vbs_host_linear_tile(const uint8_t *packed_w,
     return true;
 }
 
-/* Host-staged pipeline handles (shared by the CPU and HIP backends).
+/* Host-staged pipeline handles (shared by the CPU and Slate backends).
  *
  * Both backends used to carry verbatim copies of these two tiny
  * structs, their constructors, and the three compile_* wrappers
- * (differing only in the "CPU backend" / "HIP backend" label in
+ * (differing only in the "CPU backend" / "Slate backend" label in
  * the error strings). One canonical copy lives here; each
  * backend's ops-table entry delegates to it with its own label.
  * The dispatch functions stay per-backend: CPU dereferences host
- * pointers directly, HIP stages device buffers through host
+ * pointers directly, Slate stages device buffers through host
  * memory.
  */
 

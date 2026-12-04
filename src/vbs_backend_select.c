@@ -1,7 +1,7 @@
 /* vbs_backend_select.c — single backend-selection point for the engine.
  *
  * Order (documented in the header): VBS_BACKEND preference, then
- * Vulkan -> CUDA -> HIP -> Metal -> CPU fallback. Native is
+ * Basalt -> Flint -> Slate -> Onyx -> CPU fallback. Native is
  * explicit-only (VBS_BACKEND=native) until SASS kernels exist and
  * is never auto-detected. Selection is explicit and logged: every
  * attempt prints its outcome and reason to stderr, and the final
@@ -31,12 +31,12 @@ typedef struct {
 } backend_entry_t;
 
 static const backend_entry_t k_backends[] = {
-    { "vulkan", "Vulkan", &g_vbs_vulkan_backend, false },
+    { "basalt", "Basalt", &g_vbs_basalt_backend, false },
     { "native", "Native", &g_vbs_native_backend, true },
-    { "cuda", "CUDA", &g_vbs_cuda_backend, false },
-    { "hip", "HIP", &g_vbs_hip_backend, false },
-#if defined(VBS_ENABLE_METAL) && VBS_ENABLE_METAL
-    { "metal", "Metal", &g_vbs_metal_backend, false },
+    { "flint", "Flint", &g_vbs_flint_backend, false },
+    { "slate", "Slate", &g_vbs_slate_backend, false },
+#if defined(VBS_ENABLE_ONYX) && VBS_ENABLE_ONYX
+    { "onyx", "Onyx", &g_vbs_onyx_backend, false },
 #endif
     { "cpu", "CPU", &g_vbs_cpu_backend, false },
 };
@@ -55,10 +55,10 @@ bool vbs_backend_is_cpu(const vbs_backend_ops_t *ops) {
 }
 
 const char *vbs_backend_last_error(const vbs_backend_ops_t *ops) {
-    if (ops == &g_vbs_vulkan_backend) return vbs_vulkan_last_error();
+    if (ops == &g_vbs_basalt_backend) return vbs_basalt_last_error();
     if (ops == &g_vbs_native_backend) return vbs_native_last_error();
-    if (ops == &g_vbs_cuda_backend) return vbs_cuda_last_error();
-    if (ops == &g_vbs_hip_backend) return vbs_hip_last_error();
+    if (ops == &g_vbs_flint_backend) return vbs_flint_last_error();
+    if (ops == &g_vbs_slate_backend) return vbs_slate_last_error();
     if (ops == &g_vbs_cpu_backend) return "ok";
     return "not available";
 }
@@ -119,8 +119,8 @@ const vbs_backend_ops_t *vbs_backend_select(void) {
         const vbs_backend_ops_t *got =
             probe_backend(k_backends[i].label, k_backends[i].ops);
         if (got) {
-            if (k_backends[i].ops == &g_vbs_vulkan_backend)
-                fprintf(stderr, "[VBS] backend selected: Vulkan (universal path)\n");
+            if (k_backends[i].ops == &g_vbs_basalt_backend)
+                fprintf(stderr, "[VBS] backend selected: Basalt (universal path)\n");
             else
                 fprintf(stderr, "[VBS] backend selected: %s\n", k_backends[i].label);
             return got;
@@ -156,22 +156,22 @@ static void report_one_backend(const char *label,
 
 void vbs_backend_probe_all(void) {
     printf("=== Backend capability report ===\n");
-    printf("  Vulkan: compiled: yes\n");
+    printf("  Basalt: compiled: yes\n");
     printf("  Native: compiled: yes\n");
-#if defined(VBS_ENABLE_CUDA) && VBS_ENABLE_CUDA
-    printf("  CUDA: compiled: yes\n");
+#if defined(VBS_ENABLE_FLINT) && VBS_ENABLE_FLINT
+    printf("  Flint: compiled: yes\n");
 #else
-    printf("  CUDA: compiled: no\n");
+    printf("  Flint: compiled: no\n");
 #endif
-#if defined(VBS_ENABLE_HIP) && VBS_ENABLE_HIP
-    printf("  HIP: compiled: yes\n");
+#if defined(VBS_ENABLE_SLATE) && VBS_ENABLE_SLATE
+    printf("  Slate: compiled: yes\n");
 #else
-    printf("  HIP: compiled: no\n");
+    printf("  Slate: compiled: no\n");
 #endif
-#if defined(VBS_ENABLE_METAL) && VBS_ENABLE_METAL
-    printf("  Metal: compiled: yes\n");
+#if defined(VBS_ENABLE_ONYX) && VBS_ENABLE_ONYX
+    printf("  Onyx: compiled: yes\n");
 #else
-    printf("  Metal: compiled: no\n");
+    printf("  Onyx: compiled: no\n");
 #endif
     printf("  CPU: compiled: yes\n");
     for (size_t i = 0; i < N_BACKENDS; i++)

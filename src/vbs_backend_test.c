@@ -12,11 +12,11 @@
  * independent implementations of the same math; agreement across
  * all three is the evidence.
  *
- * Backends exercised: CPU (always), Vulkan (when a device is
- * present), HIP (when ROCm is present). CUDA and Metal get a smoke
- * check only (init/devices/alloc/copy): CUDA's dispatch_linear_tile
+ * Backends exercised: CPU (always), Basalt (when a device is
+ * present), Slate (when an AMD GPU is present). Flint and Onyx get a smoke
+ * check only (init/devices/alloc/copy): Flint's dispatch_linear_tile
  * ignores tile offsets/accumulation (a pre-existing limitation, not
- * this phase's to fix) so the strict suite would fail it, and Metal
+ * this phase's to fix) so the strict suite would fail it, and Onyx
  * cannot be verified on this host at all.
  */
 
@@ -659,7 +659,7 @@ static void test_one_backend(const char *label, const vbs_backend_ops_t *ops) {
             if (!pipe) {
                 /* A refusal is only acceptable for types the backend
                  * documents as unsupported; all 7 here are supported
-                 * by CPU and Vulkan. */
+                 * by CPU and Basalt. */
                 ok = false;
             }
             if (ok) {
@@ -944,7 +944,7 @@ static void test_one_backend(const char *label, const vbs_backend_ops_t *ops) {
         /* Q8_K has no dequant path in the repo at all (vbs_dequant_block
          * returns 0), so every honest backend refuses it. */
         check(p == NULL, "%s: linear Q8_K refused (no dequant path)", label);
-        if (strcmp(label, "Vulkan") == 0) {
+        if (strcmp(label, "Basalt") == 0) {
             p = ops->compile_linear_pipeline(dev, VBS_MODEL_TYPE_Q5_K, err, sizeof(err));
             check(p == NULL, "%s: linear Q5_K refused (no GPU kernel)", label);
             p = ops->compile_embed_pipeline(dev, VBS_MODEL_TYPE_LNS8, err, sizeof(err));
@@ -1112,11 +1112,11 @@ static void test_selection(void) {
     /* Probe every backend's init: the init call is the left operand
      * so it always runs (no short-circuit — each init loads its
      * driver and enumerates devices). */
-    bool any_gpu = g_vbs_vulkan_backend.init();
-    any_gpu = g_vbs_cuda_backend.init() || any_gpu;
-    any_gpu = g_vbs_hip_backend.init() || any_gpu;
-#if defined(VBS_ENABLE_METAL) && VBS_ENABLE_METAL
-    any_gpu = g_vbs_metal_backend.init() || any_gpu;
+    bool any_gpu = g_vbs_basalt_backend.init();
+    any_gpu = g_vbs_flint_backend.init() || any_gpu;
+    any_gpu = g_vbs_slate_backend.init() || any_gpu;
+#if defined(VBS_ENABLE_ONYX) && VBS_ENABLE_ONYX
+    any_gpu = g_vbs_onyx_backend.init() || any_gpu;
 #endif
     const vbs_backend_ops_t *sel = vbs_backend_select();
     check(sel != NULL, "selection returns a backend (never NULL)");
@@ -1148,27 +1148,27 @@ int vbs_backend_selftest(void) {
     printf("=== Backend self-test ===\n");
     test_selection();
     test_one_backend("CPU", &g_vbs_cpu_backend);
-    test_one_backend("Vulkan", &g_vbs_vulkan_backend);
-    test_one_backend("HIP", &g_vbs_hip_backend);
-    /* CUDA / Metal: smoke only (see file header). */
-    if (g_vbs_cuda_backend.init()) {
-        vbs_device_t *dev = g_vbs_cuda_backend.get_device(0);
-        check(dev != NULL, "CUDA smoke: device 0 present");
+    test_one_backend("Basalt", &g_vbs_basalt_backend);
+    test_one_backend("Slate", &g_vbs_slate_backend);
+    /* Flint / Onyx: smoke only (see file header). */
+    if (g_vbs_flint_backend.init()) {
+        vbs_device_t *dev = g_vbs_flint_backend.get_device(0);
+        check(dev != NULL, "Flint smoke: device 0 present");
     } else {
-        printf("  [info] CUDA unavailable, smoke skipped\n");
+        printf("  [info] Flint unavailable, smoke skipped\n");
     }
-#if defined(VBS_ENABLE_METAL) && VBS_ENABLE_METAL
-    if (g_vbs_metal_backend.init()) {
-        vbs_device_t *dev = g_vbs_metal_backend.get_device(0);
-        check(dev != NULL, "Metal smoke: device 0 present");
+#if defined(VBS_ENABLE_ONYX) && VBS_ENABLE_ONYX
+    if (g_vbs_onyx_backend.init()) {
+        vbs_device_t *dev = g_vbs_onyx_backend.get_device(0);
+        check(dev != NULL, "Onyx smoke: device 0 present");
     } else {
-        printf("  [info] Metal unavailable, smoke skipped\n");
+        printf("  [info] Onyx unavailable, smoke skipped\n");
     }
 #endif
     test_emit_validate();
     printf("== timings ==\n");
     time_linear("CPU", &g_vbs_cpu_backend);
-    time_linear("Vulkan", &g_vbs_vulkan_backend);
+    time_linear("Basalt", &g_vbs_basalt_backend);
     printf("backend-test: %d checks, %d failures: %s\n",
            g_checks, g_fails, g_fails == 0 ? "ALL PASS" : "FAILURES PRESENT");
     return g_fails == 0 ? 0 : 1;

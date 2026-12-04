@@ -3,8 +3,8 @@
  * generation loop, prompt NLL evaluation, and the
  * evolutionary-mutation (Hydra) support.
  *
- * Backend selection lives in vbs_backend_select.c: Vulkan -> CUDA
- * -> HIP -> Metal -> CPU fallback, with a log line for every
+ * Backend selection lives in vbs_backend_select.c: Basalt -> Flint
+ * -> Slate -> Onyx -> CPU fallback, with a log line for every
  * attempt. vbs_backend_select() never returns NULL (CPU always
  * works), so engine creation no longer fails fatally when no GPU
  * is present.
