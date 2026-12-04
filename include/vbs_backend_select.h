@@ -12,8 +12,8 @@ extern "C" {
  * it decided and why. Every caller (engine, autotune, --backends)
  * goes through here so the order can never drift between call sites.
  *
- * Order: VBS_BACKEND env preference first (vulkan|cuda|hip|metal|
- * native|cpu), then Vulkan (universal path) -> CUDA -> HIP -> Metal
+ * Order: VBS_BACKEND env preference first (basalt|flint|slate|onyx|
+ * native|cpu), then Basalt (universal path) -> Flint -> Slate -> Onyx
  * -> CPU. The Native backend (Verum's own GPU drivers) is explicit
  * only until SASS kernels exist — it is never auto-detected, because
  * its compile_* fails cleanly today and auto-selecting it would
@@ -24,8 +24,8 @@ extern "C" {
  */
 const vbs_backend_ops_t *vbs_backend_select(void);
 
-/* Short name for a backend ops table ("Vulkan", "CUDA", "HIP",
- * "Metal", "CPU", "?"). */
+/* Short name for a backend ops table ("Basalt", "Flint", "Slate",
+ * "Onyx", "CPU", "?"). */
 const char *vbs_backend_name(const vbs_backend_ops_t *ops);
 
 /* Last init failure reason for a backend ("ok" if it initialized).
@@ -41,9 +41,9 @@ bool vbs_backend_is_cpu(const vbs_backend_ops_t *ops);
 void vbs_backend_probe_all(void);
 
 /* Per-backend last-error accessors (defined in the backend files). */
-const char *vbs_vulkan_last_error(void);
-const char *vbs_cuda_last_error(void);
-const char *vbs_hip_last_error(void);
+const char *vbs_basalt_last_error(void);
+const char *vbs_flint_last_error(void);
+const char *vbs_slate_last_error(void);
 const char *vbs_native_last_error(void);
 
 #ifdef __cplusplus

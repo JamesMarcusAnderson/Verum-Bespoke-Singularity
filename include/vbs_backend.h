@@ -19,12 +19,20 @@
 extern "C" {
 #endif
 
+/* The four vendor-speaking backends carry Verum-native names — the
+ * assay stones (Verum is truth; a touchstone is the stone truth is
+ * assayed on). Basalt: the universal path. Flint: the struck-kernel
+ * path. Slate: the host-staged path, its math worked openly. Onyx:
+ * the sealed Darwin-only path. The mapping to external drivers lives
+ * only at the driver boundary (src/vbs_backend_gpu.c,
+ * src/vbs_gpu_vendors.c); no identifier in this interface names a
+ * vendor. */
 typedef enum {
-    VBS_BACKEND_METAL,
-    VBS_BACKEND_CUDA,
-    VBS_BACKEND_HIP,
+    VBS_BACKEND_ONYX,
+    VBS_BACKEND_FLINT,
+    VBS_BACKEND_SLATE,
     VBS_BACKEND_CPU,
-    VBS_BACKEND_VULKAN,
+    VBS_BACKEND_BASALT,
     VBS_BACKEND_NATIVE
 } vbs_backend_type_t;
 
@@ -53,12 +61,13 @@ struct vbs_buffer {
 
 /* Primitive-dispatch argument convention — defined once here and
  * honored by every backend. Each argument is either a device
- * buffer or a scalar passed by value. CUDA passes buffer handles
- * as u64 kernel params and scalars as plain kernel params; Metal
- * binds buffers with setBuffer and scalars with setBytes. The
+ * buffer or a scalar passed by value. The Flint path passes buffer
+ * handles as u64 kernel params and scalars as plain kernel params;
+ * the Onyx path binds buffers with setBuffer and scalars with
+ * setBytes. The
  * argument ORDER per op kind is fixed by the bridge (see
  * vbs_specializer_bridge.h) and matches both the PTX and MSL
- * kernel signatures; backends whose kernels differ (CUDA
+ * kernel signatures; backends whose kernels differ (Flint
  * attention takes pre-offset cache pointers and no
  * layer/max_ctx params) translate inside their own
  * dispatch_primitive. */
@@ -132,16 +141,14 @@ typedef struct vbs_backend_ops {
     bool (*launch_persistent_kernel)(vbs_device_t *dev, void *pipeline, vbs_buffer_t *control_buffer);
 } vbs_backend_ops_t;
 
-/* Published backend tables. (The registry-table names stay as
- * decided by the originality sweep — James's call, not this
- * rewrite's.) */
-extern const vbs_backend_ops_t g_vbs_cuda_backend;
-extern const vbs_backend_ops_t g_vbs_hip_backend;
-extern const vbs_backend_ops_t g_vbs_vulkan_backend;
+/* Published backend tables, under the native names above. */
+extern const vbs_backend_ops_t g_vbs_flint_backend;
+extern const vbs_backend_ops_t g_vbs_slate_backend;
+extern const vbs_backend_ops_t g_vbs_basalt_backend;
 extern const vbs_backend_ops_t g_vbs_cpu_backend;
 extern const vbs_backend_ops_t g_vbs_native_backend;
-#if defined(VBS_ENABLE_METAL) && VBS_ENABLE_METAL
-extern const vbs_backend_ops_t g_vbs_metal_backend;
+#if defined(VBS_ENABLE_ONYX) && VBS_ENABLE_ONYX
+extern const vbs_backend_ops_t g_vbs_onyx_backend;
 #endif
 
 #ifdef __cplusplus

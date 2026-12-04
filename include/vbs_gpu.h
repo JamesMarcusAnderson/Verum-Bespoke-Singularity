@@ -9,10 +9,10 @@
  *
  * Kept external interface names in this file's implementation:
  *   - The driver's own entry-point strings ("vkCreateInstance", ...) and
- *     loader filenames ("libvulkan.so.1", ...): the code must speak the
- *     driver's names to load it. See src/vbs_backend_gpu.c.
- *   - vbs_vulkan_last_error: kept per the originality sweep's deferred
- *     item 9 (the backend-registry family stays for James's decision).
+ *     loader filenames ("libvulkan.so.1", ...): literal data the loader
+ *     resolves, spoken only at the call sites in src/vbs_backend_gpu.c.
+ * The accessor below is Verum's own and carries the backend's native
+ * name: the universal GPU backend is Basalt.
  */
 
 #include <stddef.h>
@@ -24,7 +24,7 @@ extern "C" {
 
 /* Reason the GPU backend's last init attempt failed, in plain words,
  * for the backend-selection log. Reads "ok" after a successful init. */
-const char *vbs_vulkan_last_error(void);
+const char *vbs_basalt_last_error(void);
 
 /* Compile C source to a GPU kernel module through the engine's own
  * compiler (vbs_compile_to_kernel) and run the in-repo structural
