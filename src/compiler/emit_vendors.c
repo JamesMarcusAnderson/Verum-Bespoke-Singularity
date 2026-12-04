@@ -99,6 +99,60 @@ static void emit_expr_ptx(vbs_textbuf_t *b, ast_node_t *n, const char *dst_reg) 
     }
 }
 
+/* PTX setp mnemonic for a comparison operator code, or NULL when
+ * the code is not a comparison. Codes per the parser's binop
+ * table: '=' is ==, '!' is !=, 'L' is <=, 'G' is >=. */
+static const char *ptx_cmp_op(int op) {
+    switch (op) {
+        case '<': return "lt";
+        case '>': return "gt";
+        case 'L': return "le";
+        case 'G': return "ge";
+        case '=': return "eq";
+        case '!': return "ne";
+        default:  return NULL;
+    }
+}
+
+/* Emit a FOR condition at the loop's FOR_COND label: evaluate the
+ * condition into a fresh predicate register, branch back to
+ * FOR_BODY while it holds, and branch to FOR_END when it does not,
+ * so the loop can exit. A comparison condition becomes a setp on
+ * its two operands; any other expression is evaluated and tested
+ * against zero. A NULL condition (for (;;)) is an unconditional
+ * branch back — that loop is meant to run forever. */
+static void emit_cond_ptx(vbs_textbuf_t *b, ast_node_t *cond, int lbl) {
+    if (!cond) {
+        vbs_textbuf_fmt(b, "    bra.uni FOR_BODY_%d;\n", lbl);
+        return;
+    }
+    char pred[32];
+    fresh_reg(pred, sizeof(pred), "forpred");
+    vbs_textbuf_fmt(b, "    .reg .pred %s;\n", pred);
+    const char *cmp = (cond->kind == AST_BINOP)
+                          ? ptx_cmp_op(cond->u.binop.op) : NULL;
+    if (cmp) {
+        char lreg[32], rreg[32];
+        fresh_reg(lreg, sizeof(lreg), "forlhs");
+        fresh_reg(rreg, sizeof(rreg), "forrhs");
+        vbs_textbuf_fmt(b, "    .reg .f32 %s;\n", lreg);
+        vbs_textbuf_fmt(b, "    .reg .f32 %s;\n", rreg);
+        emit_expr_ptx(b, cond->u.binop.lhs, lreg);
+        emit_expr_ptx(b, cond->u.binop.rhs, rreg);
+        vbs_textbuf_fmt(b, "    setp.%s.f32 %s, %s, %s;\n",
+                        cmp, pred, lreg, rreg);
+    } else {
+        char vreg[32];
+        fresh_reg(vreg, sizeof(vreg), "forval");
+        vbs_textbuf_fmt(b, "    .reg .f32 %s;\n", vreg);
+        emit_expr_ptx(b, cond, vreg);
+        vbs_textbuf_fmt(b, "    setp.ne.f32 %s, %s, 0f00000000;\n",
+                        pred, vreg);
+    }
+    vbs_textbuf_fmt(b, "    @%s bra.uni FOR_BODY_%d;\n", pred, lbl);
+    vbs_textbuf_fmt(b, "    bra.uni FOR_END_%d;\n", lbl);
+}
+
 static void emit_stmt_ptx(vbs_textbuf_t *b, ast_node_t *n) {
     if (!n) return;
     switch (n->kind) {
@@ -128,13 +182,13 @@ static void emit_stmt_ptx(vbs_textbuf_t *b, ast_node_t *n) {
         }
         case AST_FOR: {
             int lbl = g_tmp++;
+            if (n->u.for_s.init) emit_stmt_ptx(b, n->u.for_s.init);
             vbs_textbuf_fmt(b, "    bra.uni FOR_COND_%d;\n", lbl);
             vbs_textbuf_fmt(b, "FOR_BODY_%d:\n", lbl);
             emit_stmt_ptx(b, n->u.for_s.body);
             if (n->u.for_s.post) emit_stmt_ptx(b, n->u.for_s.post);
             vbs_textbuf_fmt(b, "FOR_COND_%d:\n", lbl);
-            /* Simplified: always branch back — full cond eval omitted. */
-            vbs_textbuf_fmt(b, "    bra.uni FOR_BODY_%d;\n", lbl);
+            emit_cond_ptx(b, n->u.for_s.cond, lbl);
             vbs_textbuf_fmt(b, "FOR_END_%d:\n", lbl);
             break;
         }
